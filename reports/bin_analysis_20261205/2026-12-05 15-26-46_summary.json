@@ -1,0 +1,111 @@
+{
+  "bin_path": "e:\\VPS\\DroneLogs\\QUADROTOR\\8\\2026-12-05 15-26-46.bin",
+  "completeness": {
+    "is_complete": false,
+    "missing_messages": [
+      "VISO"
+    ],
+    "missing_fields": {},
+    "missing_nvf_keys": [],
+    "message_counts": {
+      "GPS": 1877,
+      "BARO": 1880,
+      "IMU": 4702,
+      "ATT": 1881,
+      "RCIN": 1888,
+      "PARM": 1138,
+      "XKF1": 1881,
+      "XKF4": 1881,
+      "XKFS": 1880,
+      "VISO": 0,
+      "NVF": 480,
+      "MSG": 67
+    }
+  },
+  "duration_s": 188.28024899999997,
+  "switch_events_s": [
+    [
+      39.937839999999994,
+      2
+    ],
+    [
+      57.43882099999999,
+      0
+    ],
+    [
+      110.24114399999999,
+      2
+    ],
+    [
+      123.741196,
+      0
+    ]
+  ],
+  "vps_window_duration_s": 31.029706108452945,
+  "gps_vs_ekf_rmse_m": 0.49846341186785464,
+  "vps_raw_vs_gps_rmse_m": 5.905186418548032,
+  "vps_window_ekf_vs_gps_rmse_m": 0.7935873100992853,
+  "vps_drift_m_per_min": 2.6820981134494764,
+  "max_ekf_height_m": 30.878694534301758,
+  "mean_confidence": 0.0,
+  "confidence_error_corr": 0.0,
+  "key_params": {
+    "VISO_TYPE": 1.0,
+    "VISO_DELAY_MS": 40.0,
+    "EK3_SRC_OPTIONS": 0.0,
+    "EK3_SRC1_POSXY": 3.0,
+    "EK3_SRC1_VELXY": 3.0,
+    "EK3_SRC2_POSXY": 0.0,
+    "EK3_SRC2_VELXY": 0.0,
+    "EK3_SRC3_POSXY": 6.0,
+    "EK3_SRC3_VELXY": 0.0,
+    "RC7_OPTION": 90.0,
+    "SERIAL0_PROTOCOL": 2.0,
+    "SERIAL2_PROTOCOL": 2.0,
+    "LOG_BITMASK": 176126.0
+  },
+  "statustext_messages": [
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.50m);VO_I) - USE GPS",
+    "Battery 1 is missing, last: 15.43V used 0 mAh",
+    "Battery Failsafe - Disarming",
+    "ArduCopter V4.7.2 (fb773567)",
+    "ChibiOS: d103983f",
+    "MicoAir405v2 003F0024 31354703 37353135",
+    "Param space used: 2094/8960",
+    "RC Protocol: SBUS",
+    "RCOut: PWM:1-10",
+    "New mission",
+    "New fence",
+    "Frame: QUAD/X",
+    "GPS 1: probing for u-blox at 230400 baud",
+    "u-blox 1 HW: 000A0000 SW: ROM SPG 5.10 (7b202e)",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.52m);VO_I) - USE GPS",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.53m);VO_I) - USE GPS",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.56m);VO_I) - USE GPS",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.59m);VO_I) - USE GPS",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.57m);VO_I) - USE GPS",
+    "SRC=1/197:VPS OFF (HEIGHT_INVALID(0.84m);VO_I) - USE GPS",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "EKF3 IMU0 MAG0 in-flight yaw alignment complete",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "Using EKF Source Set 3",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "EKF variance",
+    "EKF Failsafe: changed to Land Mode",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "EKF3 IMU0 stopped aiding",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "Using EKF Source Set 1",
+    "EKF3 IMU0 is using GPS",
+    "EKF Failsafe Cleared",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH",
+    "SRC=1/197:VPS: READY FOR SWITCH"
+  ],
+  "plot_path": "reports\\bin_analysis_20261205\\2026-12-05 15-26-46_analysis.png",
+  "summary_json_path": "reports\\bin_analysis_20261205\\2026-12-05 15-26-46_summary.json"
+}

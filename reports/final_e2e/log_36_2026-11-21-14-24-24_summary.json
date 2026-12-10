@@ -1,0 +1,79 @@
+{
+  "bin_path": "E:\\VPS\\data\\flight_logs\\log_36_2026-11-21-14-24-24.bin",
+  "completeness": {
+    "is_complete": false,
+    "missing_messages": [
+      "VISO",
+      "NVF"
+    ],
+    "missing_fields": {},
+    "missing_nvf_keys": [
+      "VPS_CONF",
+      "VPS_H_M",
+      "VPS_VN",
+      "VPS_VE",
+      "VPS_RAW_N",
+      "VPS_RAW_E",
+      "VPS_HLTH"
+    ],
+    "message_counts": {
+      "GPS": 3048,
+      "BARO": 3013,
+      "IMU": 7524,
+      "ATT": 3013,
+      "RCIN": 3015,
+      "PARM": 1154,
+      "XKF1": 3012,
+      "XKF4": 3013,
+      "XKFS": 3011,
+      "VISO": 0,
+      "NVF": 0,
+      "MSG": 18
+    }
+  },
+  "duration_s": 460.812836,
+  "switch_events_s": [],
+  "vps_window_duration_s": 0.0,
+  "gps_vs_ekf_rmse_m": 0.4417499352244431,
+  "vps_raw_vs_gps_rmse_m": 0.0,
+  "vps_window_ekf_vs_gps_rmse_m": 0.0,
+  "vps_drift_m_per_min": 0.0,
+  "max_ekf_height_m": 43.15999984741211,
+  "mean_confidence": 0.0,
+  "confidence_error_corr": 0.0,
+  "key_params": {
+    "EK3_SRC_OPTIONS": 1.0,
+    "EK3_SRC1_POSXY": 3.0,
+    "EK3_SRC1_VELXY": 3.0,
+    "EK3_SRC2_POSXY": 0.0,
+    "EK3_SRC2_VELXY": 0.0,
+    "EK3_SRC3_POSXY": 0.0,
+    "EK3_SRC3_VELXY": 0.0,
+    "RC7_OPTION": 0.0,
+    "SERIAL0_PROTOCOL": 2.0,
+    "SERIAL2_PROTOCOL": -1.0,
+    "LOG_BITMASK": 176126.0
+  },
+  "statustext_messages": [
+    "ArduCopter V4.5.7 (2a3dc4b7)",
+    "ChibiOS: 8fc176ac",
+    "MicoAir405v2 003B003B 31354703 37353135",
+    "Param space used: 1398/8960",
+    "RC Protocol: SBUS",
+    "RCOut: DS300:1-6 PWM:7-10",
+    "New mission",
+    "New rally",
+    "New fence",
+    "Frame: QUAD/X",
+    "GPS 1: detected as u-blox at 230400 baud",
+    "u-blox 1 HW: 00190000 SW: EXT CORE 4.04 (7f89f7)",
+    "GPS 1: u-blox saving config",
+    "EKF3 IMU0 origin set",
+    "EKF3 IMU0 is using GPS",
+    "Field Elevation Set: 555m",
+    "EKF3 IMU0 MAG0 in-flight yaw alignment complete",
+    "Radio Failsafe - Disarming"
+  ],
+  "plot_path": "reports\\final_e2e\\log_36_2026-11-21-14-24-24_analysis.png",
+  "summary_json_path": "reports\\final_e2e\\log_36_2026-11-21-14-24-24_summary.json"
+}

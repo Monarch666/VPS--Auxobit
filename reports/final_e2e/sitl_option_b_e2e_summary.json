@@ -1,0 +1,57 @@
+{
+  "bin_path": "reports\\final_e2e\\sitl_option_b_e2e.bin",
+  "completeness": {
+    "is_complete": true,
+    "missing_messages": [],
+    "missing_fields": {},
+    "missing_nvf_keys": [],
+    "message_counts": {
+      "GPS": 1120,
+      "BARO": 1120,
+      "IMU": 1120,
+      "ATT": 1120,
+      "RCIN": 1120,
+      "PARM": 8,
+      "XKF1": 1120,
+      "XKF4": 1120,
+      "XKFS": 1120,
+      "VISO": 1120,
+      "NVF": 10080,
+      "MSG": 1
+    }
+  },
+  "duration_s": 55.95,
+  "switch_events_s": [
+    [
+      8.0,
+      1
+    ],
+    [
+      48.0,
+      0
+    ]
+  ],
+  "vps_window_duration_s": 39.96428571428572,
+  "gps_vs_ekf_rmse_m": 0.5025708441092239,
+  "vps_raw_vs_gps_rmse_m": 0.4974714654078993,
+  "vps_window_ekf_vs_gps_rmse_m": 0.5055905537968652,
+  "vps_drift_m_per_min": 0.25801787437965834,
+  "max_ekf_height_m": 15.0,
+  "mean_confidence": 0.9580053183649268,
+  "confidence_error_corr": 0.041730386567107224,
+  "key_params": {
+    "VISO_TYPE": 1.0,
+    "VISO_DELAY_MS": 3.1200499534606934,
+    "EK3_SRC_OPTIONS": 0.0,
+    "EK3_SRC1_POSXY": 3.0,
+    "EK3_SRC1_VELXY": 3.0,
+    "EK3_SRC2_POSXY": 6.0,
+    "EK3_SRC2_VELXY": 6.0,
+    "LOG_BITMASK": 176126.0
+  },
+  "statustext_messages": [
+    "VPS: READY FOR SWITCH"
+  ],
+  "plot_path": "reports\\final_e2e\\sitl_option_b_e2e_analysis.png",
+  "summary_json_path": "reports\\final_e2e\\sitl_option_b_e2e_summary.json"
+}

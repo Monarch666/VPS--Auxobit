@@ -1,0 +1,21 @@
+[Unit]
+Description=VPS Auto-Poweroff Supervisor (Post-Flight Disarm & No-SSH Idle)
+After=multi-user.target ssh.service vps.service
+Wants=ssh.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/admin/VPS
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/admin/VPS/venv/bin/python /home/admin/VPS/scripts/auto_poweroff.py --post-disarm-s 60 --no-ssh-idle-s 300
+Restart=always
+RestartSec=3
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vps-autopower
+
+[Install]
+WantedBy=multi-user.target
+

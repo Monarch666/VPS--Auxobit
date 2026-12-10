@@ -1,0 +1,78 @@
+{
+  "session_id": "session_20261205_131913",
+  "status": "COMPLETED",
+  "created_at_utc": "2026-12-05T07:49:13Z",
+  "updated_at_utc": "2026-12-05T09:04:48Z",
+  "git_commit": "UNKNOWN_COMMIT",
+  "target_site": {
+    "name": "Aurangabad Operational Flight Area",
+    "center_lat_deg": 19.808798,
+    "center_lon_deg": 75.28338,
+    "radius_km": 1.0,
+    "altitude_range_m": [
+      0.0,
+      50.0
+    ]
+  },
+  "ground_baseline_offset_m": 0.06,
+  "storage": {
+    "telemetry_file": "telemetry.csv",
+    "images_dir": "images/",
+    "total_frames_recorded": 0,
+    "total_frames_dropped": 0
+  },
+  "configuration": {
+    "mode": "shadow",
+    "camera": {
+      "name": "Sony_IMX296",
+      "width": 1456,
+      "height": 1088,
+      "fps": 30,
+      "fx": 1204.2938635352948,
+      "fy": 1196.390307259466,
+      "cx": 727.5100864609414,
+      "cy": 544.4741322517278,
+      "dist_coeffs": [
+        -0.00498359524197387,
+        0.010611393349948334,
+        1.9471831806163838e-05,
+        0.00024398915004734953,
+        -0.008734437468420527
+      ],
+      "baseline_ground_offset_m": 0.06,
+      "device_index": "/dev/video0"
+    },
+    "fusion": {
+      "q_height": 0.1,
+      "q_terrain": 0.002,
+      "r_baro": 0.25,
+      "r_vision_base": 1.5,
+      "min_confidence": 0.3,
+      "hover_speed_threshold_mps": 0.5
+    },
+    "mavlink": {
+      "connection_string": "/dev/ttyACM0:115200",
+      "baudrate": 115200,
+      "stream_rate_hz": 100,
+      "distance_sensor_rate_hz": 15,
+      "odometry_rate_hz": 25,
+      "odometry_mode": "ODOMETRY",
+      "feed_fc_ekf": false,
+      "min_confidence_to_feed": 0.4,
+      "max_data_age_ms": 150.0,
+      "emulate_gps": false,
+      "sensor_orientation": "PITCH_270",
+      "min_distance_cm": 5,
+      "max_distance_cm": 40000
+    },
+    "map": {
+      "enabled": true,
+      "db_path": "/home/admin/VPS/data/map_db/aurangabad_highres_z19",
+      "search_radius_m": 400.0,
+      "match_rate_hz": 1.0,
+      "min_inliers": 10,
+      "min_confidence": 0.25,
+      "min_altitude_m": 12.0
+    }
+  }
+}

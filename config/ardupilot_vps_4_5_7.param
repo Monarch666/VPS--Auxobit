@@ -1,0 +1,109 @@
+# ==============================================================================
+# ArduPilot Copter 4.5.7 / 4.7.2 Parameters — Minimal Visual Odometry (VPS)
+# Target FC   : MicroAir 405v2 (verified against baseline log_36 + 2026-12-05 log)
+# Companion   : Raspberry Pi 4 (64-bit Lite) + Sony IMX296 Global Shutter
+# Link        : USB CDC (/dev/ttyACM0, SERIAL0) currently; TELEM2 UART (SERIAL2 @ 921600) enabled
+# Controller  : Skydroid H12, 2-position Switch "A" on Channel 7 (LOW=1100us GPS, HIGH=1900us VPS)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. MAVLink 2 Serial / USB Link Setup
+# ------------------------------------------------------------------------------
+# Current wiring (Pi 4 <-> MicroAir 405v2 over USB):
+SERIAL0_PROTOCOL,2      # MAVLink 2 on USB CDC
+SERIAL0_BAUD,115        # 115200 nominal (USB ignores baud)
+
+# GPIO PL011 UART wiring (Pi 4 GPIO14/15 -> FC TELEM2 / SERIAL2, active on FC):
+SERIAL2_PROTOCOL,2      # MAVLink 2 on TELEM2
+SERIAL2_BAUD,921        # 921600 baud (matches Pi /dev/serial0@921600)
+
+# ------------------------------------------------------------------------------
+# 2. Visual Odometry (ExternalNav / ODOMETRY #331) Configuration
+# ------------------------------------------------------------------------------
+VISO_TYPE,1             # 1 = MAVLink ODOMETRY / VISION_POSITION_ESTIMATE (0 = disabled)
+VISO_DELAY_MS,50        # Companion pipeline latency ms (measured RTimeUS lag ~49 ms)
+VISO_ORIENT,0           # MUST BE 0! Pi already transforms VO into NED/Body-FRD (do NOT set 25!)
+
+# Camera mount offsets from vehicle CG in Body FRD meters (+X fwd, +Y right, +Z down):
+# Measured on airframe (2026-12-05 log):
+VISO_POS_X,0.01
+VISO_POS_Y,0.01
+VISO_POS_Z,0.07
+
+# Vision position/velocity noise & quality bounds for EKF3 weighting:
+VISO_POS_M_NSE,0.50     # 0.50 m nominal ExternalNav position std-dev (tighter hover vs 10.0 default)
+VISO_VEL_M_NSE,0.30     # 0.30 m/s ExternalNav velocity std-dev
+VISO_YAW_M_NSE,0.20     #Compass handles yaw (EK3_SRC*_YAW=1)
+VISO_QUAL_MIN,0         # Accept messages with quality >= 0 (Pi reports confidence 0..100%)
+EK3_VIS_VERR_MIN,0.10
+EK3_VIS_VERR_MAX,0.90
+
+# ------------------------------------------------------------------------------
+# 3. EKF3 Source Sets: Set 1 (GPS @ 1100us) <-> Set 2/3 (VPS @ 1900us, Switch A)
+# ------------------------------------------------------------------------------
+# CHOICE & DESIGN NOTE — WHY SET 2 AND SET 3 USE POSXY=6, VELXY=6, POSZ=1, VELZ=0, YAW=1:
+#   The Pi companion sends MAVLink 2 ODOMETRY (#331) with:
+#     * Horizontal NED position (raw_gps_anchor: anchored to GPS home origin -> tight pose XY variance)
+#     * Horizontal Body-FRD linear velocity (tight velocity XY variance)
+#     * Vertical Z / VZ / Yaw variances set huge (1e4) because there is NO rangefinder
+#   Therefore ArduPilot EKF3 MUST fuse:
+#     * POSXY = 6 (ExternalNav) + VELXY = 6 (ExternalNav) -> matches exact horizontal data Pi sends!
+#     * POSZ  = 1 (Barometer) + VELZ = 0 (None) + YAW = 1 (Compass) -> prevents unmeasured vision height/yaw drift.
+#   Why Set 2 ALSO has a valid horizontal source (POSXY=6, VELXY=6):
+#     Never leave EK3_SRC2_POSXY=0, VELXY=0! Any mid-band PWM (1200-1800us) during switch transition
+#     or 3-pos fallback would drop all horizontal aiding; matching Set 2 = VPS (6,6) keeps both
+#     1200-1800us and >=1800us valid and consistent with Set 3.
+AHRS_EKF_TYPE,3
+EK3_ENABLE,1
+
+# CRITICAL FIX vs baseline log_36:
+# Baseline FC had EK3_SRC_OPTIONS = 1 (FuseAllVelocities), which blends GPS velocity
+# even when switched to VPS! Keep 0 so Set 2/3 rely ONLY on VPS+IMU+Baro+Compass.
+EK3_SRC_OPTIONS,0
+
+# Source Set 1 — Normal GPS Navigation (Switch A LOW = 1100us, <=1200us):
+EK3_SRC1_POSXY,3        # 3 = GPS
+EK3_SRC1_VELXY,3        # 3 = GPS
+EK3_SRC1_POSZ,1         # 1 = Barometer (never rangefinder; none fitted)
+EK3_SRC1_VELZ,3         # 3 = GPS
+EK3_SRC1_YAW,1          # 1 = Compass
+
+# Source Set 2 — Valid Horizontal Source (1200-1800us band -> ExternalNav Pos+Vel matching Pi):
+EK3_SRC2_POSXY,6        # 6 = ExternalNav (valid horizontal pos; matches Pi ODOMETRY raw_gps_anchor)
+EK3_SRC2_VELXY,6        # 6 = ExternalNav velocity (matches Pi ODOMETRY Body-FRD velocity)
+EK3_SRC2_POSZ,1         # 1 = Barometer (no vision height, no rangefinder)
+EK3_SRC2_VELZ,0         # 0 = None
+EK3_SRC2_YAW,1          # 1 = Compass
+
+# Source Set 3 — VPS Mode Active Target (Switch A HIGH = 1900us, >=1800us -> matches Pi ODOMETRY):
+# IMPORTANT: ArduPilot RC7_OPTION=90 maps >=1800us to Source Set 3, so Set 3 MUST be 6/6
+# for a 2-position switch (1100 <-> 1900) to engage full ExternalNav Pos + Vel!
+EK3_SRC3_POSXY,6        # 6 = ExternalNav horizontal position
+EK3_SRC3_VELXY,6        # 6 = ExternalNav horizontal velocity
+EK3_SRC3_POSZ,1         # 1 = Barometer (never rangefinder)
+EK3_SRC3_VELZ,0         # 0 = None
+EK3_SRC3_YAW,1          # 1 = Compass
+
+# ------------------------------------------------------------------------------
+# 4. RC Aux Switch Mapping — Skydroid H12 Switch "A" on Channel 7
+# ------------------------------------------------------------------------------
+# Value 90 = EKF Position Source Set:
+#   Switch A LOW  (1100 us) -> Set 1 (GPS)
+#   Switch A HIGH (1900 us) -> Set 3 (VPS ExternalNav)
+RC7_OPTION,90
+
+# ------------------------------------------------------------------------------
+# 5. Origin, Logging & Failure Behavior Notes
+# ------------------------------------------------------------------------------
+# Keep GPS powered on the whole flight so EKF origin is set automatically from GPS before takeoff.
+# LOG_BITMASK=176126 (from baseline log_36) records XKF1/XKF4/XKFS, GPS, BARO, IMU, ATT, RCIN, PARM, VISO/VISP/VISV, NVAL/NVF, MSG.
+LOG_BITMASK,176126
+# For Props-OFF Bench Test ONLY (so FC writes .bin while disarmed), temporarily set:
+# LOG_DISARMED,1
+# Restore LOG_DISARMED,0 before real flight!
+
+# Vision Data Loss Behavior in Set 2 (Verify in Bench Step 2):
+# If Pi stops sending ODOMETRY (~1-2s VISO timeout), ArduPilot stops external nav fusion,
+# flags EKF velocity/position variance growth, and coasts on IMU+Baro (or triggers EKF failsafe
+# if FS_EKF_ACTION is active). Pilot flips RCx_OPTION=90 switch back to Set 1 (GPS) immediately.
+

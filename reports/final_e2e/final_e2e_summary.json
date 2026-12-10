@@ -1,0 +1,153 @@
+{
+  "latest_log_e2e": {
+    "label": "5-12-26 1st test (session_20261204_165946)",
+    "session_dir": "E:\\VPS\\archive\\pre_restart_20261205\\logs\\session_20261204_165946",
+    "total_frames": 887,
+    "airborne_frames": 745,
+    "odom_sent_frames": 729,
+    "nvf_sent": 887,
+    "non_finite_outputs": 0,
+    "fc_path_dist_m": 323.84089392800627,
+    "end_err_m": 15.089054126322788,
+    "end_err_pct": 4.65940355564769,
+    "median_path_err_m": 15.55878976498924,
+    "median_speed_ratio": 0.9972600630463364,
+    "median_signed_heading_deg": 0.7596764784846766,
+    "statustext_events": [
+      "t=52.0s: VPS BOOT #1: first_boot",
+      "t=53.6s: VPS OFF (TX_LOW(4.8<24.0Hz,n=2)) - USE GPS",
+      "t=55.6s: VPS OFF (TX_LOW(5.8<24.0Hz,n=15)) - USE GPS",
+      "t=57.7s: VPS OFF (TX_LOW(6.5<24.0Hz,n=30)) - USE GPS",
+      "t=59.7s: VPS OFF (TX_LOW(6.8<24.0Hz,n=45)) - USE GPS",
+      "t=61.8s: VPS OFF (TX_LOW(6.9<24.0Hz,n=60)) - USE GPS",
+      "t=63.8s: VPS OFF (TX_LOW(7.3<24.0Hz,n=75)) - USE GPS",
+      "t=65.9s: VPS OFF (TX_LOW(7.4<24.0Hz,n=91)) - USE GPS",
+      "t=68.0s: VPS OFF (TX_LOW(7.4<24.0Hz,n=106)) - USE GPS",
+      "t=70.1s: VPS OFF (TX_LOW(7.5<24.0Hz,n=122)) - USE GPS",
+      "t=72.2s: VPS OFF (TX_LOW(7.5<24.0Hz,n=138)) - USE GPS",
+      "t=74.3s: VPS OFF (TX_LOW(7.5<24.0Hz,n=154)) - USE GPS"
+    ]
+  },
+  "fourth_test_e2e": {
+    "label": "4th test (session_20261204_154003)",
+    "session_dir": "E:\\VPS\\archive\\pre_restart_20261205\\logs\\session_20261204_154003",
+    "total_frames": 1710,
+    "airborne_frames": 1447,
+    "odom_sent_frames": 1371,
+    "nvf_sent": 1707,
+    "non_finite_outputs": 0,
+    "fc_path_dist_m": 650.6008503311812,
+    "end_err_m": 16.934469362710992,
+    "end_err_pct": 2.602896899702896,
+    "median_path_err_m": 7.710496878356986,
+    "median_speed_ratio": 0.9907042983399166,
+    "median_signed_heading_deg": -0.43173470692808624,
+    "statustext_events": [
+      "t=29.2s: VPS BOOT #1: first_boot",
+      "t=29.2s: VPS OFF (HEIGHT_BELOW_MIN 0.32<2.00 m) - USE GPS",
+      "t=31.2s: VPS OFF (HEIGHT_BELOW_MIN 0.33<2.00 m) - USE GPS",
+      "t=33.3s: VPS OFF (HEIGHT_BELOW_MIN 0.37<2.00 m) - USE GPS",
+      "t=36.5s: VPS OFF (HEIGHT_BELOW_MIN 0.38<2.00 m) - USE GPS",
+      "t=38.6s: VPS OFF (HEIGHT_BELOW_MIN 1.01<2.00 m) - USE GPS",
+      "t=40.7s: VPS OFF (TX_LOW(10.0<24.0Hz,n=3)) - USE GPS",
+      "t=42.7s: VPS OFF (TX_LOW(9.7<24.0Hz,n=22)) - USE GPS",
+      "t=42.8s: VPS: LEGACY->NEW promoted (streak=15, reg=84)",
+      "t=44.7s: VPS OFF (TX_LOW(9.2<24.0Hz,n=39)) - USE GPS",
+      "t=46.8s: VPS OFF (TX_LOW(9.1<24.0Hz,n=58)) - USE GPS",
+      "t=48.8s: VPS OFF (TX_LOW(9.2<24.0Hz,n=79)) - USE GPS"
+    ]
+  },
+  "sitl_option_a": {
+    "alignment_mode": "velocity_only",
+    "frames_processed": 1120,
+    "odom_sent_count": 1116,
+    "switch_to_vps_s": 8.0,
+    "switch_to_gps_s": 48.0,
+    "switch_transient_step_m": 0.10045812534991659,
+    "hover_hold_drift_m": 0.28326480793917985,
+    "vps_leg_rmse_2d_m": 0.3102820779235822,
+    "vps_leg_max_err_m": 0.44191602259158363,
+    "total_path_distance_m": 95.00000000000006,
+    "final_vps_err_pct_of_dist": 0.32125004062734425,
+    "mean_pipeline_latency_ms": 2.6989
+  },
+  "sitl_option_b": {
+    "alignment_mode": "raw_gps_anchor",
+    "frames_processed": 1120,
+    "odom_sent_count": 1116,
+    "switch_to_vps_s": 8.0,
+    "switch_to_gps_s": 48.0,
+    "switch_transient_step_m": 0.08296865782363334,
+    "hover_hold_drift_m": 0.15075215682661208,
+    "vps_leg_rmse_2d_m": 0.45047139691385146,
+    "vps_leg_max_err_m": 0.5890324891387917,
+    "total_path_distance_m": 95.00000000000006,
+    "final_vps_err_pct_of_dist": 0.5340156228508084,
+    "mean_pipeline_latency_ms": 3.12005
+  },
+  "sitl_bin_completeness": {
+    "is_complete": true,
+    "missing_messages": [],
+    "missing_fields": {},
+    "missing_nvf_keys": [],
+    "message_counts": {
+      "GPS": 1120,
+      "BARO": 1120,
+      "IMU": 1120,
+      "ATT": 1120,
+      "RCIN": 1120,
+      "PARM": 8,
+      "XKF1": 1120,
+      "XKF4": 1120,
+      "XKFS": 1120,
+      "VISO": 1120,
+      "NVF": 10080,
+      "MSG": 1
+    }
+  },
+  "sitl_bin_drift_m_per_min": 0.25801787437965834,
+  "real_baseline_bin_completeness": {
+    "is_complete": false,
+    "missing_messages": [
+      "VISO",
+      "NVF"
+    ],
+    "missing_fields": {},
+    "missing_nvf_keys": [
+      "VPS_CONF",
+      "VPS_H_M",
+      "VPS_VN",
+      "VPS_VE",
+      "VPS_RAW_N",
+      "VPS_RAW_E",
+      "VPS_HLTH"
+    ],
+    "message_counts": {
+      "GPS": 3048,
+      "BARO": 3013,
+      "IMU": 7524,
+      "ATT": 3013,
+      "RCIN": 3015,
+      "PARM": 1154,
+      "XKF1": 3012,
+      "XKF4": 3013,
+      "XKFS": 3011,
+      "VISO": 0,
+      "NVF": 0,
+      "MSG": 18
+    }
+  },
+  "real_baseline_bin_key_params": {
+    "EK3_SRC_OPTIONS": 1.0,
+    "EK3_SRC1_POSXY": 3.0,
+    "EK3_SRC1_VELXY": 3.0,
+    "EK3_SRC2_POSXY": 0.0,
+    "EK3_SRC2_VELXY": 0.0,
+    "EK3_SRC3_POSXY": 0.0,
+    "EK3_SRC3_VELXY": 0.0,
+    "RC7_OPTION": 0.0,
+    "SERIAL0_PROTOCOL": 2.0,
+    "SERIAL2_PROTOCOL": -1.0,
+    "LOG_BITMASK": 176126.0
+  }
+}

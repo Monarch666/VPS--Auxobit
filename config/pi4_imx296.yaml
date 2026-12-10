@@ -1,0 +1,130 @@
+# Minimal Visual Odometry Configuration — Raspberry Pi 4 + IMX296 + MicroAir 405v2
+calibration_file: config/imx296_calibrated.yaml
+
+camera:
+  name: Sony_IMX296
+  sensor_width: 1456
+  sensor_height: 1088
+  fps: 30.0
+  # Request low-res YUV420 stream from libcamera; Y plane used directly (no RGB conversion)
+  proc_width: 640
+  proc_height: 480
+  roi_width: 0
+  roi_height: 0
+  hfov_deg: 81.6
+  vfov_deg: 66.0
+  yaw_mount_offset_deg: 0.0
+
+vo:
+  max_features: 200
+  min_features_detect: 60
+  min_inliers: 12
+  min_inlier_ratio: 0.18
+  shi_tomasi_quality: 0.01
+  shi_tomasi_min_dist_px: 12
+  lk_win_size: 15
+  lk_max_level: 3
+  fb_max_error_px: 1.5
+  ransac_reproj_thresh_px: 2.2
+  keyframe_min_features_frac: 0.50
+  keyframe_max_flow_px: 24.0
+  hover_zero_flow_px: 0.12
+  frame_skip: 1
+  fixed_time_offset_ms: 0.0
+  use_online_time_offset: false
+  enable_new_estimator: true
+  allow_new_estimator_promote: true
+  enable_loop_closure: true
+  loop_closure_apply: false
+  lc_max_keyframes: 500
+  lc_max_orb_features: 300
+  lc_min_inliers: 40
+  lc_min_inlier_ratio: 0.50
+  lc_slew_rate_mps: 0.30
+  lc_worker_hz: 2.5
+  anchor_min_overlap: 0.60
+  anchor_min_inliers: 25
+  anchor_handoff_move_px: 4.0
+  anchor_vel_kalman_tau_s: 0.25
+
+height:
+  source: fc_ekf        # No rangefinder fitted; scale comes from FC EKF/baro altitude
+  min_height_m: 2.0
+  max_height_m: 80.0
+  max_height_age_s: 0.5
+  flat_ground_assumed: true
+
+mavlink:
+  fc_model: "MicroAir 405v2"
+  ardupilot_version: "4.5.7"
+  connection_string: "/dev/ttyACM0"   # USB-serial to MicroAir 405v2 (use "/dev/serial0" for PL011 GPIO UART)
+  baudrate: 115200                    # USB CDC ignores baud; switch to 921600 when moving to GPIO UART
+  uart_fc_port: "USB / SERIAL0 (or SERIAL2 TELEM2 if switched to GPIO UART)"
+  source_system: 8      # Matches FC MAV_SYSID = 8 so Comp 197 sits inside Vehicle 8
+  source_component: 197
+  target_system: 8
+  target_component: 1
+  vo_message_type: "ODOMETRY"
+  frame_alignment_mode: "raw_gps_anchor"
+  output_rate_hz: 30.0
+  named_float_rate_hz: 25.0
+  pipeline_latency_ms: 50.0
+  # Live GCS mirror so ODOMETRY (#331) + NAMED_VALUE_FLOAT (#251) + STATUSTEXT (#253) show in Mission Planner Mavlink Inspector:
+  udp_mirror_target: "192.168.1.61:14550"
+  # Skydroid H12 Switch "A" (2-position: 1100us=GPS Set1, 1900us=VPS Set3):
+  rc_protocol: "Skydroid_H12"
+  rc_ekf_switch_channel: 7
+  rc_ekf_switch_low_pwm: 1100
+  rc_ekf_switch_high_pwm: 1900
+  use_new_frame_alignment: true
+  rc_set1_max_pwm: 1250
+  rc_set3_min_pwm: 1750
+  align_fast_tau_s: 0.35
+  align_normal_tau_s: 1.5
+  align_fast_window_s: 2.5
+  align_reset_step_m: 0.50
+  align_ready_max_delta_m: 0.30
+  drift_floor_m: 0.45
+  drift_growth_pct: 0.03
+  drift_warn_m: 3.0
+  yaw_jump_deg: 10.0
+  yaw_jump_window_s: 0.5
+  yaw_suppress_s: 1.5
+
+safety:
+  # Default safe state: sending VO to FC is OFF; log_only sends ONLY HEARTBEAT
+  log_only: true
+  enable_fc_send: false
+  debug_save_frames: false
+  min_confidence_to_send: 0.45
+  max_imu_age_s: 0.50
+  max_frame_gap_s: 0.35
+  max_cpu_temp_c: 80.0
+  stop_on_throttle_flags: true
+  active_throttle_mask: 15
+
+pipeline:
+  target_vo_hz: 30.0
+  capture_core: 0
+  tracker_core: 1
+  mavlink_core: 2
+  require_performance_governor: true
+  log_dir: "logs"
+
+stream:
+  enabled: true
+  host: "0.0.0.0"
+  port: 8080
+  max_fps: 12.0
+  jpeg_quality: 70
+  draw_hud_overlay: true
+  # Enabled for armed test flights (records downscaled grayscale video + IMU CSV at 15 fps)
+  record_flight_video: true
+  record_only_when_armed: true
+  record_fps: 15.0
+  record_scale: 0.5
+  record_jpegs: true
+  recording_dir: "logs/recordings"
+  max_recordings_keep: 12
+  max_recordings_mb: 3072.0
+

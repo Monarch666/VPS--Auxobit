@@ -1,13 +1,24 @@
-"""Health Monitoring and Safety Interlock module for VPS."""
+"""Raspberry Pi 4 health monitoring, throttling inspection, and supervisor watchdog."""
 
-from .health_monitor import HealthMonitor, HealthStatus
-from .watchdog import WatchdogSupervisor, SystemdNotifier, SupervisorMetrics
+from .monitor import (
+    PiHealthSnapshot,
+    SupervisorWatchdog,
+    apply_core_affinity,
+    decode_throttled_flags,
+    read_cpu_governor,
+    read_cpu_temp_c,
+    read_throttled_flags,
+    sample_pi_health,
+)
 
 __all__ = [
-    "HealthMonitor",
-    "HealthStatus",
-    "WatchdogSupervisor",
-    "SystemdNotifier",
-    "SupervisorMetrics",
+    "PiHealthSnapshot",
+    "SupervisorWatchdog",
+    "apply_core_affinity",
+    "decode_throttled_flags",
+    "read_cpu_governor",
+    "read_cpu_temp_c",
+    "read_throttled_flags",
+    "sample_pi_health",
 ]
 

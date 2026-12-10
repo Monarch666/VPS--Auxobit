@@ -1,170 +1,68 @@
-# Visual Positioning System (VPS) - Plug-and-Play GNSS-Denied UAV Navigation
+# Minimal Visual Odometry System (VPS) — Raspberry Pi 4 + ArduPilot 4.5.7
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
-[![Platform: Raspberry Pi 5](https://img.shields.io/badge/platform-Raspberry%20Pi%205%20(64--bit)-brightgreen.svg)]()
-[![Flight Controller: ArduPilot 4.5.7](https://img.shields.io/badge/ArduPilot-4.5.7%20(MicroAir%20405v2)-orange.svg)](https://ardupilot.org/)
-[![MAVLink 2](https://img.shields.io/badge/MAVLink-2.0%20(921600%20baud)-blueviolet.svg)]()
-[![License: Proprietary](https://img.shields.io/badge/license-Proprietary-red.svg)]()
+A deliberately minimal downward monocular Visual Odometry companion system for **MicroAir 405v2 (ArduPilot 4.5.7)** + **Raspberry Pi 4 (64-bit Lite)** + **Sony IMX296** global-shutter camera.
 
-A production-grade, real-time **Visual Positioning System (VPS)** designed for autonomous unmanned aerial vehicle (UAV) navigation in GNSS-denied environments over the Deccan Plateau (Aurangabad, Maharashtra). 
-
-Deployed on a **Raspberry Pi 5** companion computer linked via high-speed MAVLink 2 (921,600 baud UART) to an **ArduPilot 4.5.7** flight controller (MicroAir 405v2 board), the system delivers:
-- **Phase 1 (AGL Height)**: Continuous Above-Ground-Level altimetry ($10\text{ m}$ to $400\text{ m}$) via gyro de-rotated keyframe optical flow, scale expansion, and a 2-State Kalman Filter ($[h_{AGL}, z_{terrain}]^T$).
-- **Phase 2 (Horizontal Positioning & Velocity)**: 6-DOF Visual-Inertial Odometry ($15$-State Error-State EKF) coupled with periodic absolute georeferenced satellite map matching against an offline multi-scale Sentinel-2 GeoTIFF database.
-- **Precision Landing**: Sub-$2\text{ cm}$ metric height recovery and exact $0.00\text{ m}$ ground contact verification via planar ArUco fiducials ($0.15\text{ m}$ to $30.0\text{ m}$).
+> **Out of Scope by Design:** No vision-based height estimation, no GeoTIFF/satellite map matching, no shadow-mode duplicate recording framework, and no onboard web dashboard. All flight truth, EKF states, switch timing, and Pi diagnostics live inside the FC's own onboard `.bin` DataFlash log.
 
 ---
 
-## 1. High-Level System Architecture
+## 1. Key Capabilities & Safety Architecture
 
-```mermaid
-graph TD
-    subgraph Sensors & Flight Controller [Hardware Layer]
-        CAM["Sony IMX296 Global Shutter Camera<br/>1456x1088 @ 30 FPS (728x544 tracking)"]
-        FC["ArduPilot 4.5.7 on MicroAir 405v2<br/>TELEM2 UART @ 921,600 baud"]
-        SENSORS["FC Sensors: 100 Hz IMU (Accel/Gyro), Compass (Mag), Baro"]
-    end
-
-    subgraph Core Companion Pipeline [Raspberry Pi 5 - Cores 1, 2, 3]
-        CAP["libcamera / V4L2 Zero-Copy Ingest<br/>Hardware CLOCK_MONOTONIC sync"]
-        RING["Telemetry Ring Buffer (100 Hz)<br/>TIMESYNC + Slerp Interpolation"]
-        TRACK["Pyramidal LK Tracker (Shi-Tomasi)<br/>Capped 350 pts + NEON Acceleration"]
-        DEROT["Gyro De-Rotation Homography<br/>H_rot = K * R * K^-1"]
-        VIO["VIO Metric Velocity Engine<br/>v = flow * H / f_px"]
-        ES_EKF["15-State Error-State EKF<br/>Pos, Vel, Quat, Accel/Gyro Biases"]
-        MAP_DB["Tiled GeoTIFF Database<br/>Sentinel-2 Aurangabad (GSD 15.62m/px)"]
-        MATCHER["Multi-Scale Map Matcher (1-2 Hz)<br/>Orthorectify + ORB + FFT Phase Corr"]
-        DELAY["Delayed-State EKF Fusion<br/>Latency Buffer + Chi^2 Innovation Gating"]
-    end
-
-    subgraph Supervision & Dispatcher [Systemd & Watchdog]
-        WATCHDOG["Hardware Watchdog Supervisor<br/>FPS, Temp, Throttling & Telemetry Guard"]
-        HEALTH["Safety Gate & Covariance Inflation<br/>Advisory Log vs Active Feeding Mode"]
-        MAV_OUT["MAVLink Dispatcher (25 Hz)<br/>ODOMETRY (#331) & DISTANCE_SENSOR (#132)"]
-    end
-
-    CAM --> CAP --> TRACK --> DEROT --> VIO --> ES_EKF
-    FC --> SENSORS --> RING --> DEROT
-    RING --> ES_EKF
-    ES_EKF --> MATCHER
-    MAP_DB --> MATCHER --> DELAY --> ES_EKF
-    ES_EKF --> HEALTH --> MAV_OUT --> FC
-    CAP --> WATCHDOG
-    RING --> WATCHDOG
-```
+- **Low-Res Direct Y-Plane Capture:** Requests `YUV420` (`640×480` / `480×360`) via `Picamera2/libcamera` and reads only the Y luma plane into lock-free `multiprocessing.shared_memory` (pinned Core `0`), avoiding Python RGB conversions.
+- **Exact 3D Ray-Ground Visual Odometry:** Shi-Tomasi + bidirectional Pyramidal LK + calibrated undistortion (`cv2.undistortPoints`) projected onto horizontal NED ground at FC altitude (`LOCAL_POSITION_NED` / `GLOBAL_POSITION_INT`), paired with MAD outlier gating and hover zero-velocity clamping.
+- **MAVLink 2 Outbound Chokepoint:** Sending to the FC is **OFF by default** (`--log-only` emits ONLY `HEARTBEAT`). Explicit `--enable-fc-send` unlocks ONLY `HEARTBEAT`, `ODOMETRY`/`VISION_*`, `STATUSTEXT`, `NAMED_VALUE_FLOAT`, `TIMESYNC`, and `SYSTEM_TIME`. Commands, mode changes, and `PARAM_SET` are unconditionally blocked.
+- **Pi 4 Health Supervisor & Time Sync:** Polls temperature and `vcgencmd get_throttled`, aligns `libcamera` `CLOCK_MONOTONIC` timestamps via `TIMESYNC`/`SYSTEM_TIME`, stops `ODOMETRY` immediately on any fault (emitting `STATUSTEXT`), and reports diagnostics (`<= 10` char `NAMED_VALUE_FLOAT` at ~15 Hz) into FC DataFlash `.bin` logs.
 
 ---
 
-## 2. Hardware Wiring & Physical Pinouts
-
-### Raspberry Pi 5 to MicroAir 405v2 (TELEM2 UART)
-
-| Raspberry Pi 5 Pin | Function | MicroAir 405v2 (TELEM2) Pin | Notes |
-|:---|:---|:---|:---|
-| **Pin 8 (GPIO 14)** | UART0 TXD | **TELEM2 RX** | Companion TX $\rightarrow$ FC RX |
-| **Pin 10 (GPIO 15)**| UART0 RXD | **TELEM2 TX** | Companion RX $\leftarrow$ FC TX |
-| **Pin 6 or 9** | Ground (GND) | **TELEM2 GND** | Common reference ground |
-
-> [!CAUTION]
-> **Logic Level Warning**: Raspberry Pi 5 GPIO pins operate strictly at **3.3V logic**. The MicroAir 405v2 TELEM2 port uses 3.3V UART signals. **Never** supply 5V directly to Raspberry Pi GPIO pins.
-
----
-
-## 3. Raspberry Pi 5 Performance Budget Compliance
-
-Every pipeline stage is profiled against the single-core Cortex-A76 performance budget. The multi-process pipeline pins execution across Cores 1–3, keeping Core 0 dedicated to OS kernel interrupts and MAVLink networking:
-
-| Performance Metric | Measured Value | Target Hardware Budget | Status |
-|:---|:---|:---|:---|
-| **Tracking Loop Frame Rate** | **81.9 FPS** | $\ge 25.0\text{ FPS}$ | **PASSED** |
-| **End-to-End Latency** | **27.2 ms** | $< 100.0\text{ ms}$ | **PASSED** |
-| **Map Matching Latency** | **45.7 ms** | $< 100.0\text{ ms}$ (async) | **PASSED** |
-| **Total Multi-Core CPU Load** | **13.2%** | $< 80.0\%$ (4-core total) | **PASSED** |
-| **Total Process RAM (RSS)** | **216.9 MB** | $< 250.0\text{ MB}$ ($< 5\%$ of 4GB) | **PASSED** |
-
----
-
-## 4. Quickstart & Deployment
-
-### 1. Automated Installation on Raspberry Pi OS 64-bit
+## 2. Quick Usage
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/VPS.git /home/pi/VPS
-cd /home/pi/VPS
+# Validate configuration, scaled intrinsics, and chokepoint safety defaults (log-only):
+python -m vps --config config/pi4_imx296.yaml --check-config
 
-# Run the production installer (configures config.txt, installs apt/pip dependencies, registers systemd service)
-sudo ./packaging/install.sh
+# Pi 4 live YUV420 hardware & CPU budget benchmark:
+python scripts/benchmark_pi4.py --frames 120 --pin-core 1 --out reports/v1_bench_pi4.json
 
-# Reboot to apply Sony IMX296 camera and hardware UART overlays
-sudo reboot
-```
+# Run safely (log-only: transmits ONLY HEARTBEAT):
+python -m vps --config config/pi4_imx296.yaml
 
-### 2. Ingest Satellite Map GeoTIFF
+# Bench / monitor diagnostics only (NAMED_VALUE_FLOAT + STATUSTEXT, NO ODOMETRY):
+python -m vps --config config/pi4_imx296.yaml --monitor-only
 
-Convert any georeferenced GeoTIFF (e.g. user-provided Aurangabad Sentinel-2 image) into multi-scale fast runtime tiles:
+# Enable live ODOMETRY transmission to FC:
+python -m vps --config config/pi4_imx296.yaml --enable-fc-send
 
-```bash
-python -m vps.map_db.tiler \
-    --input 2026-11-14-00_00_2026-11-14-23_59_Sentinel-2_L2A_True_color.tiff \
-    --output data/map_db/aurangabad_s2 \
-    --name aurangabad_sentinel2 \
-    --tile-size 512
-```
+# Optional debug-only frame dump (OFF by default):
+python -m vps --config config/pi4_imx296.yaml --debug-save-frames
 
-### 3. ArduPilot 4.5.7 Parameter Configuration
-
-Upload the validated configuration file [config/ardupilot_vps_params.param](file:///E:/VPS/config/ardupilot_vps_params.param) to your MicroAir 405v2 using **Mission Planner** or **QGroundControl**:
-
-```ini
-# Key External Navigation & Rangefinder Parameters
-SERIAL2_PROTOCOL = 2        # MAVLink 2
-SERIAL2_BAUD     = 921      # 921,600 baud
-EK3_SRC1_POSXY   = 6        # External Nav (Visual Odometry / Map Matching)
-EK3_SRC1_VELXY   = 6        # External Nav Velocity
-EK3_SRC1_POSZ    = 1        # Baro (with Rangefinder / Optical Flow fusion)
-VISO_TYPE        = 1        # MAVLink External Navigation backend
-VISO_POS_M_NSE   = 0.20     # Position measurement noise (m)
-VISO_VEL_M_NSE   = 0.15     # Velocity measurement noise (m/s)
-VISO_DELAY_MS    = 80       # Matching & transmission latency compensation
-RNGFND1_TYPE     = 10       # MAVLink Rangefinder backend
-RNGFND1_ORIENT   = 25       # PITCH_270 (Downward facing)
-RNGFND1_GNDCLEAR = 15       # 15 cm landing gear baseline offset
-```
-
-### 4. Running the Daemon
-
-```bash
-# Production systemd daemon (autostarts on boot with hardware watchdog):
-sudo systemctl start vps.service
-sudo systemctl status vps.service
-
-# Live streaming logs:
-journalctl -u vps.service -f
-
-# Interactive hand-held field test HUD (with ArUco ground verification):
-python -m vps.main --mode handheld --connection /dev/ttyAMA0:921600 --camera /dev/video0
+# Analyze FC .bin DataFlash log and enforce field completeness:
+python scripts/analyze_fc_bin.py path/to/log.bin --out-dir reports/bin_analysis --strict
 ```
 
 ---
 
-## 5. Verification & Test Suite
+## 3. Pi 4 & Flight Controller Setup
 
-The comprehensive test suite covers all 12 milestones (geometry, tracker, EKF, map database, delayed-state matcher, MAVLink serialization, ArUco ground truth, and packaging):
-
-```bash
-pytest tests/ -v
-```
-**Results**: **83 passed, 1 skipped (hardware SITL socket), 0 failed** in 54 seconds.
+1. **USB Link (Active Default):** Pi 4 -> MicroAir 405v2 over `/dev/ttyACM0` (`SERIAL0_PROTOCOL = 2`, `SERIAL0_BAUD = 115`).
+2. **Optional GPIO PL011 UART Link (`/dev/serial0` @ `921600`):**
+   - In Pi `/boot/firmware/config.txt`: add `enable_uart=1` and `dtoverlay=disable-bt`; disable Linux serial getty in `/boot/firmware/cmdline.txt` (`console=serial0,...` removed).
+   - Connect Pi `GPIO 14 (TX)` -> FC `TELEM2 RX`, Pi `GPIO 15 (RX)` -> FC `TELEM2 TX`, `GND` -> `GND` (strictly `3.3 V` logic).
+   - On FC (`SERIAL2`): set `SERIAL2_PROTOCOL = 2`, `SERIAL2_BAUD = 921`, and set `mavlink.connection_string: "/dev/serial0"` in [pi4_imx296.yaml](file:///e:/VPS/config/pi4_imx296.yaml).
+3. **CPU Governor & Cooling:** Set `scaling_governor` to `performance` and ensure active heatsink/fan cooling + stable `5 V` BEC supply (`vcgencmd get_throttled == 0x0`).
+4. **ArduPilot Parameters:** Load [ardupilot_vps_4_5_7.param](file:///e:/VPS/config/ardupilot_vps_4_5_7.param), **explicitly changing `EK3_SRC_OPTIONS` from `1` to `0`** and filling in **`TODO_CONTROLLER`** for your RC switch channel (`RCx_OPTION = 90`).
+5. **Checklists & Flight Cards:** Follow Steps 1–5 sequentially in [TEST_LADDER_AND_FLIGHT_CARDS.md](file:///e:/VPS/docs/TEST_LADDER_AND_FLIGHT_CARDS.md).
 
 ---
 
-## 6. Project Milestones & Verification Reports
+## 4. Honest Limitations & Operating Assumptions
 
-- **M1–M6**: Phase 1 AGL Height Fusion ($10\text{ m} - 400\text{ m}$) $\rightarrow$ [reports/phase1_acceptance_10_to_400m.png](file:///E:/VPS/reports/phase1_acceptance_10_to_400m.png)
-- **M7**: 15-State ES-EKF & VIO Metric Velocity $\rightarrow$ [reports/m7_vio_drift_report.png](file:///E:/VPS/reports/m7_vio_drift_report.png)
-- **M8**: Zero-GDAL GeoTIFF Ingestion & Tiled Runtime DB $\rightarrow$ `data/map_db/aurangabad_s2`
-- **M9**: Absolute Map Matcher & Delayed-State EKF $\rightarrow$ [reports/m9_map_match_report.png](file:///E:/VPS/reports/m9_map_match_report.png)
-- **M10**: 25 Hz MAVLink ODOMETRY & ArduPilot 4.5.7 Params $\rightarrow$ [reports/m10_real_flight_log_verification.png](file:///E:/VPS/reports/m10_real_flight_log_verification.png)
-- **M11**: Real-Flight Log Replay & ArUco Benchmark $\rightarrow$ [reports/m11_real_flight_benchmark.png](file:///E:/VPS/reports/m11_real_flight_benchmark.png) & [reports/M11_FLIGHT_EVALUATION_REPORT.md](file:///E:/VPS/reports/M11_FLIGHT_EVALUATION_REPORT.md)
-- **M12**: Pi 5 Profiler, Watchdog & Packaging $\rightarrow$ [reports/pi5_profiling_benchmark.png](file:///E:/VPS/reports/pi5_profiling_benchmark.png) & [reports/pi5_performance_budget.md](file:///E:/VPS/reports/pi5_performance_budget.md)
+- **Flat Ground Assumption Near Takeoff:** Height $H$ comes solely from FC barometer+IMU (`LOCAL_POSITION_NED.z` / `GLOBAL_POSITION_INT.relative_alt`), NOT from vision or a rangefinder. Over hillsides, buildings, or steep elevation changes relative to the takeoff pad, $\text{GSD} = H / f_{\text{px}}$ incurs proportional metric scale error.
+- **Unbounded Open-Loop Drift in Pure VO:** Without GPS or map matching, integrated visual position drifts slowly over long durations (measured `1.32%` endpoint error over a `650.6 m` real closed loop when well-lit/textured, higher in poor conditions). Option B (`raw_gps_anchor`) anchors to `GPS_RAW_INT` prior to switching so hover holds tightly, but drifts once in VPS mode.
+- **Minimum & Maximum Height Bounds:** VO output is invalid and suppressed below `2.0 m` (default) and above `80.0 m`.
+- **Visual Degradations:** Motion blur, dark shadow/twilight, uniform featureless surfaces (water/flat concrete), and unmodeled mechanical camera shake reduce `VPS_CONF` or halt output.
+- **EKF Behavior When Vision Data Stops:** If the Pi stops sending `ODOMETRY` in Set 2 (`VPS` mode), ArduPilot detects a `VISO` timeout after ~1–2 s, ceases external-nav updates, emits EKF warnings, and coasts open-loop on IMU+Baro until the pilot flips the `RCx_OPTION=90` switch back to Set 1 (GPS).
+- **Pending Verification on Your Hardware:**
+  - Controller placeholders marked `TODO_CONTROLLER` (`rc_protocol`, `rc_ekf_switch_channel`, PWM throws) still need your radio channel choice.
+  - Real Raspberry Pi 4 ARM hardware timings (`scripts/benchmark_pi4.py`) remain to be captured once the Pi 4 is plugged in.
+

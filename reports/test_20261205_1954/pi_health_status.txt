@@ -1,0 +1,6 @@
+IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY
+  0 fc1b482c65b249a49c3055878fe48188 Sat 2026-12-05 19:30:10 IST Sat 2026-12-05 19:59:21 IST
+---
+ 19:59:21 up 22 min,  4 users,  load average: 0.77, 0.98, 0.92
+throttled=0x0
+temp=46.7'C

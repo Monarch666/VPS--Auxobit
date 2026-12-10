@@ -1,0 +1,33 @@
+{
+  "recommended_mode": "velocity_only",
+  "rationale": "Option A ('velocity_only') achieved lower RMSE (0.16 m) and zero anchor offset complexity.",
+  "option_a": {
+    "alignment_mode": "velocity_only",
+    "frames_processed": 1120,
+    "odom_sent_count": 1116,
+    "switch_to_vps_s": 8.0,
+    "switch_to_gps_s": 48.0,
+    "switch_transient_step_m": 0.10110988892870751,
+    "hover_hold_drift_m": 0.1321243324144044,
+    "vps_leg_rmse_2d_m": 0.16495055051551896,
+    "vps_leg_max_err_m": 0.27978322182989496,
+    "total_path_distance_m": 95.00000000000006,
+    "final_vps_err_pct_of_dist": 0.19296330926980537,
+    "mean_pipeline_latency_ms": 16937793.7878
+  },
+  "option_b": {
+    "alignment_mode": "raw_gps_anchor",
+    "frames_processed": 1120,
+    "odom_sent_count": 1116,
+    "switch_to_vps_s": 8.0,
+    "switch_to_gps_s": 48.0,
+    "switch_transient_step_m": 0.08668434267289511,
+    "hover_hold_drift_m": 0.025436486236636358,
+    "vps_leg_rmse_2d_m": 0.19693557886034102,
+    "vps_leg_max_err_m": 0.2646409101978047,
+    "total_path_distance_m": 95.00000000000006,
+    "final_vps_err_pct_of_dist": 0.1307680016843801,
+    "mean_pipeline_latency_ms": 16942523.4934
+  },
+  "plot": "reports\\v4_options_ab_sitl.png"
+}

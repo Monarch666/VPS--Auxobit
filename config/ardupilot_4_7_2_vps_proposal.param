@@ -1,0 +1,149 @@
+# ==============================================================================
+# ArduCopter 4.7.2 VIO Proposal — MicoAir 405v2 + Pi IMX296 VPS
+# ==============================================================================
+# Baseline audited against Dec 8 (68.5m) and Dec 9 (35.7m, 2026-12-09_10-45-27.bin) logs
+#   Firmware observed in .bin: ArduCopter V4.7.2 (fb773567) on MicoAir405v2
+#   Baseline issues observed:
+#     - EK3_SRC3_VELXY = 0 (ExternalNav velocity disabled; Set 3 fused POSXY=6 only -> 0.65 m/s EKF drift)
+#     - VISO_POS_M_NSE = 10.0 (too loose once VISP step jumps <= 0.20 m/frame)
+#     - VISO_DELAY_MS = 40 (measured Pi VPS_LATMS mean = 31.2 ms in Dec 9, 30.1 ms in Dec 8;
+#       ODOMETRY.time_usec now stamped at mid-exposure capture time eliminating 245.6 ms RTime delay)
+#     - MAV1_RAW_SENS = 50 Hz (ArduPilot 4.7 MAVn_ param cap is 50 Hz; VPS_GYRHZ = 100 Hz)
+#
+# IMPORTANT SAFETY & WHITELIST NOTES:
+#   1. Pi-side OutboundChokepoint whitelist and HealthGate flight gating remain
+#      unchanged (Pi never sends COMMAND_LONG / REQUEST_DATA_STREAM).
+#   2. Apply VISO_POS_M_NSE tightening ONLY in staged flight tests (Stage 1 -> 2 -> 3)
+#      while verifying RC7 Switch A (1100us=Set1 GPS, 1900us=Set3 ExternalNav).
+#   3. Always validate each stage offline with:
+#        python scripts/evaluate_flight_bin.py <flight.bin>
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Enable ExternalNav horizontal velocity (VELXY=6) on Source Set 3
+#    (RC7_OPTION=90 switches Set 1 GPS <-> Set 3 ExternalNav)
+# ------------------------------------------------------------------------------
+EK3_SRC1_POSXY,3
+EK3_SRC1_POSZ,1
+EK3_SRC1_VELXY,3
+EK3_SRC1_VELZ,3
+EK3_SRC1_YAW,1
+
+EK3_SRC3_POSXY,6
+EK3_SRC3_VELXY,6
+EK3_SRC3_POSZ,1
+EK3_SRC3_VELZ,0
+EK3_SRC3_YAW,1
+
+# Keep 0 (single active source set via RC7 switch; never blend GPS+VPS silently)
+EK3_SRC_OPTIONS,0
+RC7_OPTION,90
+
+# ------------------------------------------------------------------------------
+# 2. Visual Odometry Timing, Frame Alignment, and Velocity Weighting (4.7.2)
+# ------------------------------------------------------------------------------
+VISO_TYPE,1
+# Verified in Dec 8 .bin: VISO_ORIENT=25 (Pitch270) produced corr=+0.999 vs XKF1
+# & +0.774 vs GPS with MAV_FRAME_LOCAL_FRD / BODY_FRD. Keep unchanged unless mount changes.
+VISO_ORIENT,25
+VISO_POS_X,0.01
+VISO_POS_Y,0.01
+VISO_POS_Z,0.07
+VISO_SCALE,1.0
+VISO_QUAL_MIN,-1
+
+# Measured mean latency: 31.2 ms in Dec 9 log (30.1 ms in Dec 8); was 40 ms
+VISO_DELAY_MS,31
+
+# Velocity measurement noise floor (m/s) from Dec 9 anchor-Kalman replay (~0.17 m/s at 35 m hover);
+# EKF uses max(VISO_VEL_M_NSE, ODOMETRY.velocity_covariance).
+VISO_VEL_M_NSE,0.20
+VISO_YAW_M_NSE,0.50
+
+# ArduCopter 4.7.2 quality-interpolated velocity error bounds (match current defaults)
+EK3_VIS_VERR_MIN,0.10
+EK3_VIS_VERR_MAX,0.90
+
+# ------------------------------------------------------------------------------
+# 3. Staged VISO_POS_M_NSE Tightening (uncomment ONLY ONE active stage at a time)
+# ------------------------------------------------------------------------------
+# STAGE 1 (Initial VELXY=6 checkout — hover & gentle box at 10-15 m):
+# Tightens from 10.0 -> 2.5 m while relying primarily on VELXY=6 damping.
+VISO_POS_M_NSE,2.50
+
+# STAGE 2 (Mid-altitude 20-35 m Loiter/AltHold after Stage 1 .bin passes evaluator):
+# VISO_POS_M_NSE,1.00
+
+# STAGE 3 (Operational Set 3 target after Stage 2 .bin passes all thresholds):
+# VISO_POS_M_NSE,0.50
+
+# ------------------------------------------------------------------------------
+# 4. Companion Port IMU Stream & 200+ Hz Gyro Guidance (ArduPilot 4.7.2 MAVn_*)
+# ------------------------------------------------------------------------------
+# Note: In ArduPilot 4.7.2, legacy SRn_* parameters were renamed to MAVn_* assigned
+# in serial-port order across SERIALx_PROTOCOL=1/2:
+#   SERIAL0 (USB)     -> MAV1_*
+#   SERIAL1 (TELEM1)  -> MAV2_*
+#   SERIAL2 (921600)  -> MAV3_*
+#   SERIAL4 (GCS)     -> MAV4_*
+# Standard MAVn_RAW_SENS / MAVn_EXTRA1 parameter range is capped at 0..50 Hz.
+# Bit 2 (value 4) of MAV1_OPTIONS = "Ignore Streamrate" so a connected GCS cannot
+# override Pi companion stream rates.
+MAV1_RAW_SENS,50
+MAV1_EXTRA1,50
+MAV1_POSITION,20
+MAV1_OPTIONS,4
+
+# NOTE FOR >= 200 Hz GYRO ON SERIAL0 / SERIAL2 (ArduPilot 4.7.2):
+# Because MAVn_RAW_SENS parameter max is 50 Hz AND Pi's OutboundChokepoint blocks
+# COMMAND_LONG, configure >= 200 Hz IMU delivery via ONE of these two supported paths:
+#   (A) From Mission Planner / MAVProxy on bench (or Lua/boot GCS script), send
+#       MAV_CMD_SET_MESSAGE_INTERVAL (ID 511) on the Pi link:
+#         - msg_id 27 (RAW_IMU), interval 5000 us (200 Hz)
+#         - msg_id 31 (ATTITUDE_QUATERNION), interval 5000 us (200 Hz)
+#       Verify Pi NVF log shows VPS_GYRHZ >= 180 Hz (VPS_JIT < 5 ms).
+#   (B) Attach a Pi-side SPI/I2C IMU (e.g. ICM-42688-P) via PiIMUReader in
+#       vps/health/monitor.py if serial USB bandwidth limits high-rate RAW_IMU.
+
+# ==============================================================================
+# STAGED TEST & VERIFICATION PROCEDURES
+# ==============================================================================
+# PRE-FLIGHT BENCH CHECK (Propellers OFF):
+#   1. Load Stage 1 params onto MicoAir405v2 (confirm EK3_SRC3_VELXY=6,
+#      VISO_POS_M_NSE=2.50, VISO_DELAY_MS=30, MAV1_OPTIONS=4).
+#   2. Power Pi + FC on bench. Verify in Pi log / Mission Planner NVF inspector:
+#        - VPS_GYRHZ >= 50 (ideally >= 200 if SET_MESSAGE_INTERVAL applied)
+#        - VPS_JIT <= 5 ms, VPS_LATMS ~ 30 ms, VPS_RCOR < 0.30
+#        - VPS_HLTH transitions cleanly; low-SNR condition emits LIMITED without gating loss
+#   3. Gently pitch/roll quad by hand on bench while checking VISV stays < 0.15 m/s
+#      (confirms rotation compensation and polarity before flight).
+#
+# STAGE 1 FLIGHT (10-15 m open field, Loiter takeoff on Set 1 GPS):
+#   1. Take off in Loiter (RC7 Low = Set 1 GPS) to ~12 m.
+#   2. Confirm STATUSTEXT shows READY/OPEN (check SNR >= 2 and CONF > 0.65).
+#   3. Switch RC7 High -> Set 3 ExternalNav while hovering stationary first.
+#      Keep hand on RC7 to flick back to Set 1 GPS immediately on any toilet-bowling
+#      or drift > 2 m/s.
+#   4. Perform 30 s hover + slow 5 m box + return to Set 1 GPS and land.
+#   5. Run: python scripts/evaluate_flight_bin.py <stage1.bin>
+#      Go/No-Go for Stage 2:
+#        - hov(m/s) < 0.25 at <20m
+#        - rotCorrR < 0.30, VISP max_step <= 0.20 m/frame, |bestLag| < 0.15 s
+#        - No EKF compass/vision lane switch or glitch in XKF1 vs GPS.
+#
+# STAGE 2 FLIGHT (20-35 m, tighten VISO_POS_M_NSE = 1.00):
+#   1. Repeat Loiter -> Set 3 switch at ~15 m, then climb on Set 3 to 30 m.
+#   2. Hold 30 s hover + pitch/roll doublets + 15 m translation.
+#   3. Run: python scripts/evaluate_flight_bin.py <stage2.bin>
+#      Go/No-Go for Stage 3:
+#        - 20-45m / 25-35m hov(m/s) < 0.30 m/s
+#        - rotCorrR < 0.30 across all bands
+#        - VISP count>0.2m == 0, VIS rms vs GPS < 1.5 m, corrXY > 0.75.
+#
+# STAGE 3 FLIGHT (Operational target, VISO_POS_M_NSE = 0.50, up to 60 m):
+#   1. Repeat 30-60 m climb and dynamic flight; confirm LIMITED appears smoothly
+#      at high altitude hover without false position jumps and Set 3 holds steady.
+#   2. Rollback rule: if any stage shows rotCorrR >= 0.30, max_step > 0.20 m, or
+#      oscillation, switch RC7 Low (Set 1 GPS) in air and revert VISO_POS_M_NSE to
+#      previous passing stage (or 10.0) before re-testing.
+

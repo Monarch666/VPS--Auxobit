@@ -76,6 +76,8 @@ def test_anchor_vio_35m_hover_and_moving_scale_and_outlier_rejection() -> None:
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
     world = _textured_world()
 
@@ -323,6 +325,8 @@ def test_dynamic_lag_rotcorr_descent_handoff_and_zero_gap_odom(tmp_path) -> None
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     cfg.vo.allow_new_estimator_promote = True
     world = _textured_world(1600, 1600, seed=77)
     w, h = cfg.camera.proc_width, cfg.camera.proc_height
@@ -437,6 +441,8 @@ def test_tilt_oscillation_zero_fallback_circle_lag_and_dynamic_vel_cov() -> None
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     intr = cfg.camera.scaled_intrinsics()
     R_bc = _cam_to_body_matrix(0.0)
     world = _textured_world(1600, 1600, seed=101)
@@ -520,6 +526,293 @@ def test_tilt_oscillation_zero_fallback_circle_lag_and_dynamic_vel_cov() -> None
     assert best_c > 0.92, f"Low circle vel correlation {best_c:.3f}"
     assert best_lag <= 0.14, f"Excessive circle vel lag {best_lag:.3f}s"
     assert float(np.max(dv_01s)) < 0.35, f"Circle velocity spike {float(np.max(dv_01s)):.3f} m/s in 0.1s"
+
+
+def test_grid_bucketed_feature_detection_spreads_corners_and_handles_sparse_frames() -> None:
+    """Grid bucketing must avoid all corners clumping in one high-contrast corner and handle sparse scenes."""
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
+    w, h = 640, 480
+    rng = np.random.default_rng(11)
+
+    # Full-frame textured background with moderate contrast + dominant checkerboard in top-left quadrant
+    img = np.full((h, w), 120, dtype=np.float32)
+    for _ in range(900):
+        cx, cy = int(rng.integers(10, w - 10)), int(rng.integers(10, h - 10))
+        cv2.circle(img, (cx, cy), 4, float(rng.integers(85, 160)), -1)
+    for r in range(0, 180, 16):
+        for c in range(0, 220, 16):
+            if ((r // 16) + (c // 16)) % 2 == 0:
+                img[r : r + 16, c : c + 16] = 250.0
+            else:
+                img[r : r + 16, c : c + 16] = 5.0
+    img_u8 = np.clip(img, 0, 255).astype(np.uint8)
+
+    pts = vo._detect_features(img_u8)
+    assert pts is not None and len(pts) >= 120
+    xy = pts.reshape(-1, 2)
+    gx = np.clip((xy[:, 0] / (w / 4.0)).astype(int), 0, 3)
+    gy = np.clip((xy[:, 1] / (h / 3.0)).astype(int), 0, 2)
+    occupied_cells = set(zip(gx.tolist(), gy.tolist()))
+    assert len(occupied_cells) >= 10, f"Expected features across >=10 of 12 grid cells, got {len(occupied_cells)}"
+
+    # Sparse scene (texture only in 2 cells) must still top up via global fallback
+    sparse = np.full((h, w), 128, dtype=np.uint8)
+    for _ in range(120):
+        cx, cy = int(rng.integers(12, 200)), int(rng.integers(12, 180))
+        cv2.circle(sparse, (cx, cy), 3, int(rng.choice([10, 245])), -1)
+    pts_sparse = vo._detect_features(sparse)
+    assert pts_sparse is not None and len(pts_sparse) >= 40
+
+
+def test_ekf_aligner_ignores_set1_handoff_growth_and_resets_at_vps_entry() -> None:
+    """Prior Set 1 handoffs must not inflate Set 1 PErr or initial Set 3 PErr."""
+    from vps.mavlink.frame_alignment import EKFLocalAligner
+
+    aligner = EKFLocalAligner(drift_floor_m=0.45, drift_growth_pct=0.03)
+    raw = np.array([0.0, 0.0, -15.0], dtype=np.float64)
+
+    # Simulate 200 anchor handoffs accumulated during Set 1 GPS flight (pos_growth_m = 2.40 m)
+    for k in range(30):
+        res_gps = aligner.align(
+            now_s=1.0 + 0.05 * k,
+            vo_raw_pos_ned=raw,
+            height_m=15.0,
+            ekf_local_ne=(2.0, -1.0),
+            ekf_local_valid=True,
+            vo_healthy=True,
+            source_set=1,
+            pos_growth_m=2.40,
+        )
+    assert res_gps.aligned is True
+    assert res_gps.pos_std_m < 0.60, f"Set 1 PErr inflated by prior handoffs: {res_gps.pos_std_m:.2f}m"
+
+    # Flip to Set 3 (VPS): initial PErr must start near drift_floor_m, then grow ONLY with new Set 3 growth/drift
+    res_vps0 = aligner.align(
+        now_s=3.0,
+        vo_raw_pos_ned=raw,
+        height_m=15.0,
+        ekf_local_ne=(2.0, -1.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=3,
+        pos_growth_m=2.40,
+    )
+    assert res_vps0.pos_std_m < 0.60, f"Initial Set 3 PErr inherited Set 1 growth: {res_vps0.pos_std_m:.2f}m"
+
+    res_vps1 = aligner.align(
+        now_s=3.5,
+        vo_raw_pos_ned=np.array([10.0, 0.0, -15.0]),
+        height_m=15.0,
+        ekf_local_ne=(2.0, -1.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=3,
+        pos_growth_m=2.90,  # +0.50 m growth accumulated after entering Set 3
+    )
+    assert res_vps1.pos_std_m > 0.70
+
+
+def test_nees_metrics_and_vo_message_modes_comparison() -> None:
+    """NEES validates calibrated vs overconfident covariances, and VISION_POSITION_SPEED passes dynamic VErr."""
+    from vps.analysis.vio_evaluator import (
+        ExtractedFlightData,
+        compare_vo_message_modes,
+        evaluate_arrays_vs_gps,
+    )
+
+    rng = np.random.default_rng(77)
+    n = 300
+    t = np.linspace(0.0, 10.0, n)
+    true_n = 0.5 * t
+    true_e = np.zeros(n)
+    true_vn = np.full(n, 0.5)
+    true_ve = np.zeros(n)
+    flight = ExtractedFlightData(
+        path="synthetic",
+        gps_t=t,
+        gps_n=true_n,
+        gps_e=true_e,
+        gps_vn=true_vn,
+        gps_ve=true_ve,
+        gps_spd=np.full(n, 0.5),
+        xkf_t=t,
+        xkf_pn=true_n,
+        xkf_pe=true_e,
+        xkf_h=np.full(n, 15.0),
+        xkf_vn=true_vn,
+        xkf_ve=true_ve,
+        att_t=t,
+        att_roll=np.zeros(n),
+        att_pitch=np.zeros(n),
+        att_yaw=np.zeros(n),
+        gyro_t=t,
+        gyro_p=np.zeros(n),
+        gyro_q=np.zeros(n),
+        gyro_r=np.zeros(n),
+        imu_hz=100.0,
+        visv_t=t,
+        visv_rtime_s=t - 0.03,
+        visv_vx=true_vn,
+        visv_vy=true_ve,
+        visp_t=t,
+        visp_px=true_n,
+        visp_py=true_e,
+    )
+    sig_p, sig_v = 0.40, 0.25
+    vis_px = true_n + rng.normal(0.0, sig_p, n)
+    vis_py = true_e + rng.normal(0.0, sig_p, n)
+    vis_vx = true_vn + rng.normal(0.0, sig_v, n)
+    vis_vy = true_ve + rng.normal(0.0, sig_v, n)
+
+    rep_ok = evaluate_arrays_vs_gps(
+        flight, t, vis_vx, vis_vy, t, vis_px, vis_py,
+        vis_pos_std=np.full(n, sig_p), vis_vel_std=np.full(n, sig_v),
+    )
+    assert rep_ok.nees is not None
+    assert 1.2 <= rep_ok.nees.pos_mean_nees <= 3.0
+    assert 1.2 <= rep_ok.nees.vel_mean_nees <= 3.0
+    assert rep_ok.nees.pos_in_95_pct >= 0.88
+    assert rep_ok.nees.vel_in_95_pct >= 0.88
+
+    # Overconfident vel_std (0.05 when noise is 0.25) -> large NEES > 10
+    rep_over = evaluate_arrays_vs_gps(
+        flight, t, vis_vx, vis_vy, t, vis_px, vis_py,
+        vis_pos_std=np.full(n, 0.05), vis_vel_std=np.full(n, 0.05),
+    )
+    assert rep_over.nees is not None and rep_over.nees.vel_mean_nees > 15.0
+
+    # Compare ODOMETRY vs VISION_POSITION_SPEED protocol + dynamic VErr propagation
+    comp = compare_vo_message_modes(config_path="config/pi4_imx296.yaml")
+    odom = comp["modes"]["ODOMETRY"]
+    vps_sp = comp["modes"]["VISION_POSITION_SPEED"]
+    assert odom["send_ok"] is True and odom["chokepoint_blocked"] == 0
+    assert vps_sp["send_ok"] is True and vps_sp["chokepoint_blocked"] == 0
+    assert odom["packets_per_frame"] == 1
+    assert vps_sp["packets_per_frame"] == 2
+    assert odom["dynamic_verr_passed_to_ekf3"] is False
+    assert vps_sp["dynamic_verr_passed_to_ekf3"] is True
+    assert max(vps_sp["verr_seen_by_ekf3_mps"]) >= 2.0
+    assert min(vps_sp["verr_seen_by_ekf3_mps"]) <= 0.20
+
+
+def test_kalman_dt_step_cap_prevents_jittered_frame_rollout_fallback() -> None:
+    """Frame dt slightly above 0.06s (dropped/jittered frame) must stay bounded below RolloutController limit."""
+    from vps.vo.anchor_vio import _PositionOnlyKalman2D
+
+    kf = _PositionOnlyKalman2D(tau_s=0.25, max_speed_mps=15.0, max_accel_mps2=12.0)
+    kf.step(0.033, np.array([0.0, 0.0]), 0.06, meas_valid=True)
+    # Trigger >=5 rejections to enter post-rejection recovery, then deliver a 2.5m spike at dt=0.070s (>0.06s)
+    for k in range(6):
+        kf.step(0.033, np.array([5.0, 0.0]), 0.06, meas_valid=True, max_step_m=0.19)
+    p_prev = kf.p.copy()
+    p_out, _, _, _, _ = kf.step(0.070, np.array([p_prev[0] + 2.5, p_prev[1]]), 0.06, meas_valid=True, max_step_m=0.19)
+    step_m = float(np.linalg.norm(p_out - p_prev))
+    rollout_lim = 0.20 * min(3.0, 0.070 / 0.035)  # 0.40m in RolloutController.select()
+    assert step_m < rollout_lim, f"Jittered dt=0.070s allowed step={step_m:.3f}m >= rollout limit {rollout_lim:.3f}m"
+
+
+def test_rollout_rot_corr_guard_and_yaw_reanchor() -> None:
+    """Healthy registration inliers keep NEW active despite physical-wobble rot_corr; notify_yaw_jump refreshes anchor."""
+    rc = RolloutController(allow_promote=True, continuity_streak_required=3, soft_fallback_streak=2)
+    for k in range(3):
+        dec = rc.select(
+            VOEstimate(1.0 + 0.05 * k, 0.05, True, True, 15.0, np.zeros(3), np.zeros(3), np.zeros(3), 150, 90, 0.6, 1.0, 0.9, False, "TRACKING", rot_corr=0.1, reg_inliers=90),
+            VOEstimate(1.0 + 0.05 * k, 0.05, True, True, 15.0, np.zeros(3), np.zeros(3), np.zeros(3), 150, 90, 0.6, 1.0, 0.9, False, "ANCHOR_REG", rot_corr=0.2, reg_inliers=90),
+        )
+    assert rc.active_name == "new"
+
+    # High rot_corr=0.80 with 85 inliers (healthy physical wobble) must NOT fallback
+    for k in range(4):
+        dec2 = rc.select(
+            VOEstimate(2.0 + 0.05 * k, 0.05, True, True, 15.0, np.zeros(3), np.zeros(3), np.zeros(3), 150, 90, 0.6, 1.0, 0.9, False, "TRACKING", rot_corr=0.1, reg_inliers=90),
+            VOEstimate(2.0 + 0.05 * k, 0.05, True, True, 15.0, np.zeros(3), np.zeros(3), np.zeros(3), 150, 85, 0.5, 1.0, 0.9, False, "ANCHOR_REG", rot_corr=0.80, reg_inliers=85),
+        )
+    assert dec2.selected_name == "new" and rc.fallback_count == 0
+
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    cfg.camera.proc_width = 320
+    cfg.camera.proc_height = 240
+    cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
+    vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
+    world = _textured_world()
+    crop = world[400:640, 400:720]
+    vo.process_frame(crop, 1.0, 15.0, np.array([0.0, 0.0, 0.0]))
+    t_anc_before = vo._anc_t_s
+    vo.notify_yaw_jump()
+    vo.process_frame(crop, 2.0, 15.0, np.array([0.0, 0.0, math.radians(15.0)]))
+    assert vo._anc_t_s > t_anc_before
+
+
+def test_focal_and_optical_height_scale_and_hover_damped_lead() -> None:
+    """Verify focal_scale + optical_height_scale keep Z unscaled while scaling ray ground projection,
+    and motion-gated Kalman lead stays zero in stationary hover."""
+    from vps.vo.anchor_vio import _PositionOnlyKalman2D
+
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    assert abs(cfg.vo.optical_focal_scale - 0.945) < 1e-6
+    assert abs(cfg.vo.optical_height_scale - 0.928) < 1e-6
+    intr = cfg.camera.scaled_intrinsics()
+    assert abs(intr.fx - cfg.camera.fx_full * (640.0 / 1456.0)) < 1e-6
+
+    cfg.camera.proc_width = 320
+    cfg.camera.proc_height = 240
+    cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
+    assert abs(vo._K[0, 0] / vo.intr.fx - 0.945) < 1e-6
+    pts = np.array([[220.0, 120.0]], dtype=np.float64)
+    gnd, ok = vo._project_to_ground_ne(pts, np.zeros(3), height_m=10.0)
+    assert bool(ok[0])
+    # Z output remains unscaled while ray projection uses optical_height_scale
+    world = _textured_world()
+    est = vo.process_frame(world[400:640, 400:720], 1.0, 10.0, np.zeros(3))
+    assert est.valid and abs(est.pos_ned_m[2] - (-10.0)) < 1e-6
+
+    # Stationary hover jitter must not get derivative lead amplification
+    kf = _PositionOnlyKalman2D(tau_s=0.35)
+    kf.step(0.033, np.array([0.0, 0.0]), 0.04, meas_valid=True)
+    for k in range(1, 20):
+        x = 0.02 * math.sin(2.0 * math.pi * 0.6 * k * 0.033)
+        _, v_out, _, _, rej = kf.step(0.033, np.array([x, 0.0]), 0.04, meas_valid=True)
+        assert not rej
+    assert np.allclose(v_out, kf.v, atol=1e-6)
+
+    # Rapid 5.5 m/s^2 RC braking from 3.8 m/s -> 0 must settle quickly without old 3.4 m/s^2 slew choking
+    kf_brake = _PositionOnlyKalman2D(tau_s=0.25)
+    dt = 0.033
+    p_x = 0.0
+    v_x = 3.8
+    kf_brake.step(dt, np.array([0.0, 0.0]), 0.05, meas_valid=True)
+    for k in range(1, 20):
+        p_x += v_x * dt
+        kf_brake.step(dt, np.array([p_x, 0.0]), 0.05, meas_valid=True)
+    # Brake hard at 5.5 m/s^2 to 0 over 0.7 s, then hold 0.15 s
+    for k in range(25):
+        v_x = max(0.0, v_x - 5.5 * dt)
+        p_x += v_x * dt
+        _, v_out_b, _, _, _ = kf_brake.step(dt, np.array([p_x, 0.0]), 0.05, meas_valid=True)
+    assert float(np.linalg.norm(v_out_b)) < 0.35
+
+    # 0.5 Hz circular hover wobble (~0.78 m/s) must keep velocity phase rotation < 16 deg
+    kf_circ = _PositionOnlyKalman2D(tau_s=0.25)
+    w = 2.0 * math.pi * 0.5
+    rad = 0.25
+    ang_errs = []
+    for k in range(180):
+        tk = k / 30.0
+        _, vo_c, _, _, _ = kf_circ.step(1.0 / 30.0, np.array([rad * math.cos(w * tk), rad * math.sin(w * tk)]), 0.028)
+        if k >= 45:
+            vx_t, vy_t = -rad * w * math.sin(w * tk), rad * w * math.cos(w * tk)
+            da = math.degrees(math.atan2(math.sin(math.atan2(vo_c[1], vo_c[0]) - math.atan2(vy_t, vx_t)), math.cos(math.atan2(vo_c[1], vo_c[0]) - math.atan2(vy_t, vx_t))))
+            ang_errs.append(abs(da))
+    assert float(np.median(ang_errs)) < 16.0
+
+
+
+
+
 
 
 

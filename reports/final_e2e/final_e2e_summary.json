@@ -4,15 +4,15 @@
     "session_dir": "E:\\VPS\\archive\\pre_restart_20261205\\logs\\session_20261204_165946",
     "total_frames": 887,
     "airborne_frames": 745,
-    "odom_sent_frames": 729,
+    "odom_sent_frames": 741,
     "nvf_sent": 887,
     "non_finite_outputs": 0,
     "fc_path_dist_m": 323.84089392800627,
-    "end_err_m": 15.089054126322788,
-    "end_err_pct": 4.65940355564769,
-    "median_path_err_m": 15.55878976498924,
-    "median_speed_ratio": 0.9972600630463364,
-    "median_signed_heading_deg": 0.7596764784846766,
+    "end_err_m": 29.514855563444964,
+    "end_err_pct": 9.113998916395799,
+    "median_path_err_m": 29.567495660139798,
+    "median_speed_ratio": 1.6557725450595184,
+    "median_signed_heading_deg": 0.7027937750403971,
     "statustext_events": [
       "t=52.0s: VPS BOOT #1: first_boot",
       "t=53.6s: VPS OFF (TX_LOW(4.8<24.0Hz,n=2)) - USE GPS",
@@ -23,9 +23,9 @@
       "t=63.8s: VPS OFF (TX_LOW(7.3<24.0Hz,n=75)) - USE GPS",
       "t=65.9s: VPS OFF (TX_LOW(7.4<24.0Hz,n=91)) - USE GPS",
       "t=68.0s: VPS OFF (TX_LOW(7.4<24.0Hz,n=106)) - USE GPS",
+      "t=70.1s: VPS: LEGACY->NEW promoted (streak=15, reg=57)",
       "t=70.1s: VPS OFF (TX_LOW(7.5<24.0Hz,n=122)) - USE GPS",
-      "t=72.2s: VPS OFF (TX_LOW(7.5<24.0Hz,n=138)) - USE GPS",
-      "t=74.3s: VPS OFF (TX_LOW(7.5<24.0Hz,n=154)) - USE GPS"
+      "t=72.2s: VPS OFF (TX_LOW(7.5<24.0Hz,n=138)) - USE GPS"
     ]
   },
   "fourth_test_e2e": {
@@ -33,15 +33,15 @@
     "session_dir": "E:\\VPS\\archive\\pre_restart_20261205\\logs\\session_20261204_154003",
     "total_frames": 1710,
     "airborne_frames": 1447,
-    "odom_sent_frames": 1371,
+    "odom_sent_frames": 1442,
     "nvf_sent": 1707,
     "non_finite_outputs": 0,
     "fc_path_dist_m": 650.6008503311812,
-    "end_err_m": 16.934469362710992,
-    "end_err_pct": 2.602896899702896,
-    "median_path_err_m": 7.710496878356986,
-    "median_speed_ratio": 0.9907042983399166,
-    "median_signed_heading_deg": -0.43173470692808624,
+    "end_err_m": 58.932068242705,
+    "end_err_pct": 9.058098865488153,
+    "median_path_err_m": 55.48621058020315,
+    "median_speed_ratio": 1.922791283403583,
+    "median_signed_heading_deg": 0.42744567299631003,
     "statustext_events": [
       "t=29.2s: VPS BOOT #1: first_boot",
       "t=29.2s: VPS OFF (HEIGHT_BELOW_MIN 0.32<2.00 m) - USE GPS",
@@ -50,8 +50,8 @@
       "t=36.5s: VPS OFF (HEIGHT_BELOW_MIN 0.38<2.00 m) - USE GPS",
       "t=38.6s: VPS OFF (HEIGHT_BELOW_MIN 1.01<2.00 m) - USE GPS",
       "t=40.7s: VPS OFF (TX_LOW(10.0<24.0Hz,n=3)) - USE GPS",
+      "t=41.4s: VPS: LEGACY->NEW promoted (streak=15, reg=158)",
       "t=42.7s: VPS OFF (TX_LOW(9.7<24.0Hz,n=22)) - USE GPS",
-      "t=42.8s: VPS: LEGACY->NEW promoted (streak=15, reg=84)",
       "t=44.7s: VPS OFF (TX_LOW(9.2<24.0Hz,n=39)) - USE GPS",
       "t=46.8s: VPS OFF (TX_LOW(9.1<24.0Hz,n=58)) - USE GPS",
       "t=48.8s: VPS OFF (TX_LOW(9.2<24.0Hz,n=79)) - USE GPS"
@@ -65,11 +65,11 @@
     "switch_to_gps_s": 48.0,
     "switch_transient_step_m": 0.10045812534991659,
     "hover_hold_drift_m": 0.28326480793917985,
-    "vps_leg_rmse_2d_m": 0.3102820779235822,
-    "vps_leg_max_err_m": 0.44191602259158363,
+    "vps_leg_rmse_2d_m": 0.30264849595927773,
+    "vps_leg_max_err_m": 0.43187411129989595,
     "total_path_distance_m": 95.00000000000006,
-    "final_vps_err_pct_of_dist": 0.32125004062734425,
-    "mean_pipeline_latency_ms": 2.6989
+    "final_vps_err_pct_of_dist": 0.2643060358790735,
+    "mean_pipeline_latency_ms": 2.9356
   },
   "sitl_option_b": {
     "alignment_mode": "raw_gps_anchor",
@@ -79,11 +79,11 @@
     "switch_to_gps_s": 48.0,
     "switch_transient_step_m": 0.08296865782363334,
     "hover_hold_drift_m": 0.15075215682661208,
-    "vps_leg_rmse_2d_m": 0.45047139691385146,
-    "vps_leg_max_err_m": 0.5890324891387917,
+    "vps_leg_rmse_2d_m": 0.43717421463453604,
+    "vps_leg_max_err_m": 0.5864396264152539,
     "total_path_distance_m": 95.00000000000006,
-    "final_vps_err_pct_of_dist": 0.5340156228508084,
-    "mean_pipeline_latency_ms": 3.12005
+    "final_vps_err_pct_of_dist": 0.439028826210599,
+    "mean_pipeline_latency_ms": 3.0100999999999996
   },
   "sitl_bin_completeness": {
     "is_complete": true,
@@ -105,7 +105,7 @@
       "MSG": 1
     }
   },
-  "sitl_bin_drift_m_per_min": 0.25801787437965834,
+  "sitl_bin_drift_m_per_min": 0.36935904711325945,
   "real_baseline_bin_completeness": {
     "is_complete": false,
     "missing_messages": [

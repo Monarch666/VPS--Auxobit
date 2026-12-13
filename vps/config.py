@@ -139,6 +139,11 @@ class VOConfig:
     anchor_vel_kalman_tau_s: float = 0.25
     anchor_max_speed_mps: float = 15.0
     anchor_max_accel_mps2: float = 12.0
+    anchor_grid_cols: int = 4
+    anchor_grid_rows: int = 3
+    # Optical focal & metric height multipliers applied strictly inside VO ray projection (keeps intrinsics & VISP.PZ pure)
+    optical_focal_scale: float = 1.0
+    optical_height_scale: float = 1.0
     # Loop closure (W6) & pose-graph slew correction (shadow mode default)
     enable_loop_closure: bool = True
     loop_closure_apply: bool = False
@@ -161,6 +166,10 @@ class VOConfig:
             raise ValueError("lk_win_size must be an odd integer >= 7")
         if self.frame_skip < 1:
             raise ValueError("frame_skip must be >= 1")
+        if self.anchor_grid_cols < 1 or self.anchor_grid_rows < 1:
+            raise ValueError("anchor_grid_cols and anchor_grid_rows must be >= 1")
+        if self.optical_focal_scale <= 0.0 or self.optical_height_scale <= 0.0:
+            raise ValueError("optical_focal_scale and optical_height_scale must be > 0")
 
 
 @dataclass

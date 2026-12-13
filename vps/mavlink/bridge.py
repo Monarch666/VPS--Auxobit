@@ -213,7 +213,7 @@ class FCTelemetryBuffer:
         self._gyro_rx_times: Deque[float] = deque(maxlen=500)
         self._height_rx_times: Deque[float] = deque(maxlen=60)
         self._lpn_rx_times: Deque[float] = deque(maxlen=120)
-        self._yaw_hist: Deque[Tuple[float, float]] = deque(maxlen=80)
+        self._yaw_hist: Deque[Tuple[float, float, float, float]] = deque(maxlen=80)
         self._yaw_jump_count: int = 0
         self._yaw_suppress_until_s: float = -1e9
         self._yaw_jump_reason: str = ""
@@ -289,19 +289,6 @@ class FCTelemetryBuffer:
             self._latest_att = np.array([float(roll), float(pitch), float(yaw)], dtype=np.float64)
             self._latest_att_s = tf
             self._record_rate_tick(self._att_rx_times, tf)
-            # Detect sudden yaw jumps (> 10 deg within 0.5 s)
-            self._yaw_hist.append((tf, float(yaw)))
-            while self._yaw_hist and (tf - self._yaw_hist[0][0]) > 0.50:
-                self._yaw_hist.popleft()
-            if len(self._yaw_hist) >= 2:
-                max_dyaw_deg = max(
-                    abs(math.degrees(math.atan2(math.sin(float(yaw) - y0), math.cos(float(yaw) - y0))))
-                    for _, y0 in self._yaw_hist
-                )
-                if max_dyaw_deg > 10.0 and tf > self._yaw_suppress_until_s:
-                    self._yaw_jump_count += 1
-                    self._yaw_suppress_until_s = tf + 1.5
-                    self._yaw_jump_reason = f"YAW_STEP({max_dyaw_deg:.1f}deg)"
             if gyro_rpy is not None:
                 arr = np.asarray(gyro_rpy, dtype=np.float64).reshape(3)
                 if np.all(np.isfinite(arr)):
@@ -318,6 +305,55 @@ class FCTelemetryBuffer:
             elif not self._gyro_explicitly_missing:
                 self._latest_gyro_s = tf
                 self._record_rate_tick(self._gyro_rx_times, tf)
+
+            # Detect sudden uncommanded EKF yaw jumps (> 10 deg within 0.5 s NOT explained by gyro rotation)
+            self._yaw_hist.append((tf, float(yaw), float(roll), float(pitch)))
+            while self._yaw_hist and (tf - self._yaw_hist[0][0]) > 0.50:
+                self._yaw_hist.popleft()
+            if len(self._yaw_hist) >= 2 and tf > self._yaw_suppress_until_s:
+                hist_list = list(self._yaw_hist)
+                # Candidate comparison points: oldest (~0.5s), midpoint (~0.25s), and immediate previous step
+                cand_idxs = sorted({0, len(hist_list) // 2, len(hist_list) - 2})
+                gs_tail: Optional[list[Tuple[float, np.ndarray]]] = None
+                max_unexplained_deg = 0.0
+                for idx in cand_idxs:
+                    t0, y0, r0, p0 = hist_list[idx]
+                    if t0 >= tf:
+                        continue
+                    raw_dyaw_deg = abs(math.degrees(math.atan2(math.sin(float(yaw) - y0), math.cos(float(yaw) - y0))))
+                    if raw_dyaw_deg <= 10.0:
+                        continue
+                    if gs_tail is None and not self._gyro_explicitly_missing and len(self._gyro_samples) >= 2:
+                        cutoff = float(hist_list[0][0]) - 0.08
+                        tail_rev: list[Tuple[float, np.ndarray]] = []
+                        for tk, gk in reversed(self._gyro_samples):
+                            tail_rev.append((tk, gk))
+                            if tk < cutoff and len(tail_rev) >= 2:
+                                break
+                        tail_rev.reverse()
+                        gs_tail = tail_rev
+                    has_gyro_span = (
+                        gs_tail is not None
+                        and len(gs_tail) >= 2
+                        and gs_tail[0][0] - 0.05 <= t0
+                        and gs_tail[-1][0] + 0.05 >= tf
+                    )
+                    if has_gyro_span:
+                        assert gs_tail is not None
+                        pred_rpy = self._integrate_gyro_span_rpy(
+                            gs_tail,
+                            t0,
+                            tf,
+                            np.array([r0, p0, y0], dtype=np.float64),
+                        )
+                        unexp = abs(math.degrees(math.atan2(math.sin(float(yaw) - pred_rpy[2]), math.cos(float(yaw) - pred_rpy[2]))))
+                        max_unexplained_deg = max(max_unexplained_deg, unexp)
+                    else:
+                        max_unexplained_deg = max(max_unexplained_deg, raw_dyaw_deg)
+                if max_unexplained_deg > 10.0:
+                    self._yaw_jump_count += 1
+                    self._yaw_suppress_until_s = tf + 1.5
+                    self._yaw_jump_reason = f"YAW_STEP({max_unexplained_deg:.1f}deg)"
             h_cur = self._select_height_locked(tf)
             self._samples.append(
                 FCTelemetrySample(
@@ -592,11 +628,14 @@ class FCTelemetryBuffer:
                     return gb if dt <= 1e-6 else ga + ((ts - ta) / dt) * (gb - ga)
             return gs[-1][1]
 
-        knots: list[Tuple[float, np.ndarray]] = [(lo, _gyro_at(lo))]
-        for tk, gk in gs:
+        mid_rev: list[Tuple[float, np.ndarray]] = []
+        for tk, gk in reversed(gs):
             if lo < tk < hi:
-                knots.append((tk, gk))
-        knots.append((hi, _gyro_at(hi)))
+                mid_rev.append((tk, gk))
+            elif tk <= lo:
+                break
+        mid_rev.reverse()
+        knots: list[Tuple[float, np.ndarray]] = [(lo, _gyro_at(lo)), *mid_rev, (hi, _gyro_at(hi))]
         if sign < 0.0:
             knots.reverse()
 
@@ -618,9 +657,22 @@ class FCTelemetryBuffer:
     ) -> Optional[np.ndarray]:
         """Compute attitude at `t_s + time_offset_s` via nearest ATTITUDE + high-rate gyro integration."""
         tq = float(t_s) + float(time_offset_s)
+        cutoff = tq - float(max_gap_s) - 0.15
         with self._lock:
-            arr = list(self._samples)
-            gs = list(self._gyro_samples)
+            arr_rev: list[FCTelemetrySample] = []
+            for s in reversed(self._samples):
+                arr_rev.append(s)
+                if s.timestamp_s < cutoff and len(arr_rev) >= 2:
+                    break
+            arr_rev.reverse()
+            arr = arr_rev
+            gs_rev: list[Tuple[float, np.ndarray]] = []
+            for tk, gk in reversed(self._gyro_samples):
+                gs_rev.append((tk, gk))
+                if tk < cutoff and len(gs_rev) >= 2:
+                    break
+            gs_rev.reverse()
+            gs = gs_rev
         if not arr:
             return self.interpolate_attitude(tq, max_gap_s=max_gap_s)
 
@@ -1378,7 +1430,7 @@ class MAVLink2Bridge:
                 float(vel_ned[0]),
                 float(vel_ned[1]),
                 float(vel_ned[2]),
-                [vel_var, 0.0, 0.0, vel_var, 0.0, 1e4, 0.0, 0.0, 1e4],
+                [vel_var, 0.0, 0.0, 0.0, vel_var, 0.0, 0.0, 0.0, 1e4],
                 int(aligned_pose.reset_counter),
             )
             ok_v = self._try_send(lambda: self._conn.mav.vision_speed_estimate_send(*vs_args))
@@ -1388,7 +1440,13 @@ class MAVLink2Bridge:
                 self._mirror_call("vision_speed_estimate_send", *vs_args)
             return ok_p and ok_v
 
-        # ArduPilot 4.7.2 AP_VisualOdom_MAV uses ODOMETRY.quality (1..100) to scale EK3_VIS_VERR_MIN..MAX
+        # NOTE (verified in ArduPilot GCS_Common.cpp / AP_VisualOdom_MAV.cpp):
+        # On the MAVLink ODOMETRY path, ArduPilot ignores velocity_covariance and passes
+        # vel_err=0 -> EKF3 writeExtNavVelData uses fixed VISO_VEL_M_NSE, while ODOMETRY.quality
+        # acts only as a binary >= VISO_QUAL_MIN accept/reject gate (EK3_VIS_VERR_MIN/MAX apply
+        # only to VISION_POSITION_DELTA body-frame odom). Encode health/vel_std into quality
+        # (1..100) for VISO_QUAL_MIN gating and logging; use VISION_POSITION_SPEED if per-msg
+        # velocity covariance weighting is desired.
         if conf_clamped <= 0.05 or (vel_std_mps is not None and math.isfinite(float(vel_std_mps)) and float(vel_std_mps) >= 4.0):
             quality_pct = 1
         elif vel_std_mps is not None and math.isfinite(float(vel_std_mps)):

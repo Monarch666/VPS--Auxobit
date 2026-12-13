@@ -283,10 +283,12 @@ class VisualOdometryEngine:
             else self.cam_cfg.scaled_intrinsics()
         )
 
+        opt_f = float(getattr(self.vo_cfg, "optical_focal_scale", 1.0))
+        self._opt_f = opt_f
         self._K = np.array(
             [
-                [self.intr.fx, 0.0, self.intr.cx],
-                [0.0, self.intr.fy, self.intr.cy],
+                [self.intr.fx * opt_f, 0.0, self.intr.cx],
+                [0.0, self.intr.fy * opt_f, self.intr.cy],
                 [0.0, 0.0, 1.0],
             ],
             dtype=np.float64,
@@ -469,8 +471,8 @@ class VisualOdometryEngine:
         if scale < 0.99:
             K_use = np.array(
                 [
-                    [self.intr.fx * scale, 0.0, self.intr.cx * scale],
-                    [0.0, self.intr.fy * scale, self.intr.cy * scale],
+                    [self.intr.fx * self._opt_f * scale, 0.0, self.intr.cx * scale],
+                    [0.0, self.intr.fy * self._opt_f * scale, self.intr.cy * scale],
                     [0.0, 0.0, 1.0],
                 ],
                 dtype=np.float64,
@@ -485,7 +487,8 @@ class VisualOdometryEngine:
         rays_ned = (R_wc @ rays_cam.T).T
         down = rays_ned[:, 2]
         valid = down > 0.15
-        gnd_scale = float(height_m) / np.maximum(0.15, down)
+        h_proj = float(height_m) * float(getattr(self.vo_cfg, "optical_height_scale", 1.0))
+        gnd_scale = h_proj / np.maximum(0.15, down)
         ground_ne = np.column_stack([rays_ned[:, 0] * gnd_scale, rays_ned[:, 1] * gnd_scale])
         return ground_ne, valid
 

@@ -68,6 +68,7 @@ class HealthGate:
 
         self._healthy_streak = 0
         self._was_ready = False
+        self._tx_rate_ok = False
         self._needs_reset_on_recover = False
         self._last_alert_s: float = -1e9
         self._last_ready_announce_s: float = -1e9
@@ -277,11 +278,20 @@ class HealthGate:
             bump_reset = True
             self._needs_reset_on_recover = False
 
-        # "READY FOR SWITCH" requires BOTH healthy tracker AND active TX rate >= target
-        tx_rate_ok = (
-            tx_hz is None
-            or ((tx_count is None or tx_count >= 2) and float(tx_hz) >= self.min_ready_tx_hz)
-        )
+        # "READY FOR SWITCH" requires BOTH healthy tracker AND active TX rate >= target (with 2 Hz hysteresis once steady)
+        if tx_hz is None:
+            tx_rate_ok = True
+        elif tx_count is not None and tx_count < 2:
+            tx_rate_ok = False
+            self._tx_rate_ok = False
+        else:
+            hz_val = float(tx_hz)
+            drop_thresh = max(12.0, self.min_ready_tx_hz - 2.0) if self.min_ready_tx_hz > 2.0 else self.min_ready_tx_hz
+            if self._tx_rate_ok:
+                tx_rate_ok = hz_val >= drop_thresh
+            else:
+                tx_rate_ok = hz_val >= self.min_ready_tx_hz
+            self._tx_rate_ok = tx_rate_ok
         if not tx_rate_ok:
             tx_reason = f"TX_LOW({float(tx_hz):.1f}<{self.min_ready_tx_hz:.1f}Hz,n={int(tx_count or 0)})"
             was_ready = self._was_ready

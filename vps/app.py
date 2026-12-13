@@ -153,6 +153,7 @@ class MinimalVPSApp:
         self._low_gyro_warned: bool = False
         self._low_lpn_warned: bool = False
         self._last_yaw_jump_count: int = 0
+        self._was_yaw_suppressed: bool = False
         self._last_src_disagree_log_s: float = -1e9
         self._last_set2_warn_s: float = -1e9
         self._last_drift_warn_s: float = -1e9
@@ -447,6 +448,10 @@ class MinimalVPSApp:
                 self.bridge.send_statustext("VPS: UNSAFE MID SWITCH SET2", severity=mavutil.mavlink.MAV_SEVERITY_WARNING)
         if yaw_jumps > self._last_yaw_jump_count:
             self._last_yaw_jump_count = yaw_jumps
+            if self.anchor_vo is not None:
+                self.anchor_vo.notify_yaw_jump()
+            self.aligner.bump_reset_counter()
+            self.ekf_aligner.bump_reset_counter()
             logger.warning(
                 "FC yaw jump #%d detected (%s); suppressing VO velocity/position updates briefly",
                 yaw_jumps,
@@ -536,6 +541,23 @@ class MinimalVPSApp:
                     logger.info("VO Keyframe reset: %s", self._last_reset_reason)
 
         use_new_align = bool(getattr(self.cfg.mavlink, "use_new_frame_alignment", False))
+        # On exit from yaw-jump suppression, refresh anchor + reset_counter so ODOMETRY resumes without silent teleports
+        if self._was_yaw_suppressed and not yaw_supp:
+            if self.anchor_vo is not None:
+                self.anchor_vo.notify_yaw_jump()
+            self.aligner.bump_reset_counter()
+            self.ekf_aligner.bump_reset_counter()
+            if use_new_align and vo_res is not None and int(src_st["active_set"]) == 1:
+                self.ekf_aligner.reseed_on_estimator_switch(
+                    now_s=now_s,
+                    vo_raw_pos_ned=vo_res.pos_ned_m,
+                    ekf_local_ne=lpn_xy,
+                    ekf_local_valid=lpn_valid,
+                )
+        self._was_yaw_suppressed = bool(yaw_supp)
+        # Reset accumulated anchor handoff uncertainty while Set 1 GPS is actively aligning EKF local frame
+        if use_new_align and self.anchor_vo is not None and int(src_st["active_set"]) == 1 and lpn_valid and not yaw_supp:
+            self.anchor_vo.reset_drift_growth()
         # Always align the SELECTED estimator position so ODOMETRY pos and vel share the same source
         raw_pos_for_ekf = vo_res.pos_ned_m if vo_res is not None else self.vo._pos_ned
         ekf_res = self.ekf_aligner.align(
@@ -657,6 +679,7 @@ class MinimalVPSApp:
         self._last_gate_reason = str(decision.reason)
         if decision.bump_reset_counter:
             self.aligner.bump_reset_counter()
+            self.ekf_aligner.bump_reset_counter()
         if decision.statustext_alert:
             sev = (
                 mavutil.mavlink.MAV_SEVERITY_INFO
@@ -844,23 +867,26 @@ class MinimalVPSApp:
 
         armed_now = bool(fc_status.get("is_armed", False))
         self._sync_flight_recorder(armed_now)
-        if self._flight_recorder is not None and y_plane is not None:
-            self._flight_recorder.enqueue(
-                y_plane=y_plane,
-                seq=seq,
-                timestamp_ns=capture_mono_ns,
-                h_m=h_fc,
-                att_rpy_rad=att_eff,
-                vo_valid=bool(vo_res.valid) if vo_res is not None else False,
-                vo_status=str(vo_res.status) if vo_res is not None else "NO_ATT",
-                vo_n=float(vo_res.pos_ned_m[0]) if vo_res is not None else 0.0,
-                vo_e=float(vo_res.pos_ned_m[1]) if vo_res is not None else 0.0,
-                vo_vx=float(vo_res.vel_ned_mps[0]) if vo_res is not None else 0.0,
-                vo_vy=float(vo_res.vel_ned_mps[1]) if vo_res is not None else 0.0,
-                conf=float(vo_res.confidence) if vo_res is not None else 0.0,
-                armed=armed_now,
-                gyro_rad_s=gyro_vec,
-            )
+        if self._flight_recorder is not None:
+            if gyro_vec is not None:
+                self._flight_recorder.enqueue_gyro(now_s, gyro_vec)
+            if y_plane is not None:
+                self._flight_recorder.enqueue(
+                    y_plane=y_plane,
+                    seq=seq,
+                    timestamp_ns=capture_mono_ns,
+                    h_m=h_fc,
+                    att_rpy_rad=att_eff,
+                    vo_valid=bool(vo_res.valid) if vo_res is not None else False,
+                    vo_status=str(vo_res.status) if vo_res is not None else "NO_ATT",
+                    vo_n=float(vo_res.pos_ned_m[0]) if vo_res is not None else 0.0,
+                    vo_e=float(vo_res.pos_ned_m[1]) if vo_res is not None else 0.0,
+                    vo_vx=float(vo_res.vel_ned_mps[0]) if vo_res is not None else 0.0,
+                    vo_vy=float(vo_res.vel_ned_mps[1]) if vo_res is not None else 0.0,
+                    conf=float(vo_res.confidence) if vo_res is not None else 0.0,
+                    armed=armed_now,
+                    gyro_rad_s=gyro_vec,
+                )
 
         if self._mjpeg_server is not None and y_plane is not None:
             h_v_hud = float(h_fc) if h_fc is not None else -1.0

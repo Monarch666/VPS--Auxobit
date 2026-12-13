@@ -79,6 +79,8 @@ def test_vo_metric_translation_accuracy_including_yawed_flight() -> None:
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     intr = cfg.camera.scaled_intrinsics()
     vo = VisualOdometryEngine(camera_cfg=cfg.camera, vo_cfg=cfg.vo, height_cfg=cfg.height)
 
@@ -121,6 +123,8 @@ def test_vo_hover_outputs_near_zero_velocity_with_high_confidence() -> None:
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     intr = cfg.camera.scaled_intrinsics()
     vo = VisualOdometryEngine(camera_cfg=cfg.camera, vo_cfg=cfg.vo, height_cfg=cfg.height)
 
@@ -148,6 +152,8 @@ def test_vo_tilt_derotation_cancels_pure_rotation_flow() -> None:
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
     intr = cfg.camera.scaled_intrinsics()
     vo = VisualOdometryEngine(camera_cfg=cfg.camera, vo_cfg=cfg.vo, height_cfg=cfg.height)
 

@@ -123,8 +123,9 @@ class _PositionOnlyKalman2D:
                 cov = cov - np.outer(k, cov[0, :])
                 dp = p_upd - prev_p
                 dnorm = float(np.linalg.norm(dp))
-                if dt <= 0.06 and dnorm > max_step_m and dnorm > 1e-9:
-                    p_upd = prev_p + dp * (max_step_m / dnorm)
+                eff_step_lim = float(max_step_m) * max(1.0, min(2.5, dt / 0.035))
+                if dnorm > eff_step_lim and dnorm > 1e-9:
+                    p_upd = prev_p + dp * (eff_step_lim / dnorm)
                 self.p = p_upd
                 self.v = v_upd
                 self.P = 0.5 * (cov + cov.T)
@@ -134,24 +135,45 @@ class _PositionOnlyKalman2D:
             self.consec_rejections += 1
             dp_pred = p_pred - prev_p
             dnorm = float(np.linalg.norm(dp_pred))
-            if dt <= 0.06 and dnorm > max_step_m and dnorm > 1e-9:
-                p_pred = prev_p + dp_pred * (max_step_m / dnorm)
+            eff_step_lim = float(max_step_m) * max(1.0, min(2.5, dt / 0.035))
+            if dnorm > eff_step_lim and dnorm > 1e-9:
+                p_pred = prev_p + dp_pred * (eff_step_lim / dnorm)
             self.p = p_pred
             self.v = v_pred * 0.90
             cov[0, 0] += min(4.0, 0.08 * self.consec_rejections)
             cov[1, 1] += min(4.0, 0.15 * self.consec_rejections)
             self.P = 0.5 * (cov + cov.T)
 
-        # Low-pass smoothed acceleration lead (0.085 s) reduces closed-loop circle lag without jitter spikes;
-        # apply an output-only physical slew limit (3.4 m/s^2) without mutating KF internal state self.v/P.
-        a_lim = min(5.0, self.max_accel_mps2)
-        a_inst = np.clip((self.v - prev_v) / max(0.015, dt), -a_lim, a_lim)
-        self._a_lp = 0.85 * self._a_lp + 0.15 * a_inst
-        lead_s = 0.085 if not rejected else 0.0
+        # Motion-gated acceleration lead (0 s during calm hover < 0.25 m/s to prevent 0.4-1.0 Hz amplification,
+        # ramping smoothly to 0.125 s during maneuvers and 0.5 Hz oscillations to cut phase lag);
+        # adaptive output slew limit: 3.4 m/s^2 in low-speed hover/circles (rejects pixel jitter spikes >0.35 m/s in 0.1s),
+        # expanding smoothly to min(10.0, max_accel) during fast RC maneuvers/braking.
+        a_lp_cap = min(5.0, self.max_accel_mps2)
+        a_inst = np.clip((self.v - prev_v) / max(0.015, dt), -a_lp_cap, a_lp_cap)
+        alpha_a = dt / (0.045 + dt)
+        self._a_lp = (1.0 - alpha_a) * self._a_lp + alpha_a * a_inst
+        if rejected:
+            lead_s = 0.0
+        else:
+            spd_blend = float(np.clip((float(np.linalg.norm(self.v)) - 0.25) / 0.20, 0.0, 1.0))
+            innov_blend = float(np.clip((innov_persist_m - 0.04) / 0.06, 0.0, 1.0))
+            lead_s = 0.125 * max(spd_blend, innov_blend)
         v_raw = self.v + lead_s * self._a_lp
         dv = v_raw - self._v_out_prev
         dv_norm = float(np.linalg.norm(dv))
-        max_dv = 3.4 * max(0.015, dt)
+        hi_dyn_blend = float(
+            np.clip(
+                max(
+                    (float(np.linalg.norm(self.v)) - 0.90) / 0.90,
+                    (float(np.linalg.norm(self._v_out_prev)) - 0.90) / 0.90,
+                    (innov_persist_m - 0.10) / 0.10,
+                ),
+                0.0,
+                1.0,
+            )
+        )
+        slew_rate = 3.4 + hi_dyn_blend * (min(10.0, self.max_accel_mps2) - 3.4)
+        max_dv = slew_rate * max(0.015, dt)
         if dv_norm > max_dv and dv_norm > 1e-9:
             v_out = self._v_out_prev + dv * (max_dv / dv_norm)
         else:
@@ -183,10 +205,11 @@ class AnchorRegistrationVIO:
         self.vo_cfg = vo_cfg if vo_cfg is not None else VOConfig()
         self.height_cfg = height_cfg if height_cfg is not None else HeightConfig()
         self.intr = self.cam_cfg.scaled_intrinsics()
+        opt_f = float(getattr(self.vo_cfg, "optical_focal_scale", 1.0))
         self._K = np.array(
             [
-                [self.intr.fx, 0.0, self.intr.cx],
-                [0.0, self.intr.fy, self.intr.cy],
+                [self.intr.fx * opt_f, 0.0, self.intr.cx],
+                [0.0, self.intr.fy * opt_f, self.intr.cy],
                 [0.0, 0.0, 1.0],
             ],
             dtype=np.float64,
@@ -228,6 +251,7 @@ class AnchorRegistrationVIO:
         self._rot_vel_body_ema: np.ndarray = np.zeros(2, dtype=np.float64)
         self._prev_vel_ne: np.ndarray = np.zeros(2, dtype=np.float64)
         self._prev_accel_mps2: float = 0.0
+        self._pending_yaw_reanchor: bool = False
 
     def reset(self, pos_ned: Optional[np.ndarray] = None) -> None:
         p0 = np.array(pos_ned, dtype=np.float64).reshape(3) if pos_ned is not None else np.zeros(3, dtype=np.float64)
@@ -252,14 +276,103 @@ class AnchorRegistrationVIO:
         self._last_good_d_ne = np.zeros(2, dtype=np.float64)
         self._prev_raw_pos_ne = p0[:2].copy()
         self._rot_vel_body_ema = np.zeros(2, dtype=np.float64)
+        self._pending_yaw_reanchor = False
+
+    def reset_drift_growth(self) -> None:
+        """Reset accumulated anchor handoff counter when world frame re-aligns in Set 1 GPS."""
+        self._handoff_count = 0
+
+    def notify_yaw_jump(self) -> None:
+        """Queue clean keyframe re-anchoring after an FC yaw jump without resetting pose."""
+        self._pending_yaw_reanchor = True
 
     def _detect_features(self, gray: np.ndarray) -> Optional[np.ndarray]:
-        return cv2.goodFeaturesToTrack(
-            gray,
-            maxCorners=int(self.vo_cfg.max_features),
-            qualityLevel=float(self.vo_cfg.shi_tomasi_quality),
-            minDistance=int(self.vo_cfg.shi_tomasi_min_dist_px),
-        )
+        """Detect evenly distributed Shi-Tomasi corners across spatial grid buckets."""
+        max_corners = int(self.vo_cfg.max_features)
+        q_level = float(self.vo_cfg.shi_tomasi_quality)
+        min_dist = int(self.vo_cfg.shi_tomasi_min_dist_px)
+        cols = max(1, int(getattr(self.vo_cfg, "anchor_grid_cols", 4)))
+        rows = max(1, int(getattr(self.vo_cfg, "anchor_grid_rows", 3)))
+
+        h_img, w_img = gray.shape[:2]
+        if (cols * rows <= 1) or w_img < 64 or h_img < 64:
+            return cv2.goodFeaturesToTrack(
+                gray,
+                maxCorners=max_corners,
+                qualityLevel=q_level,
+                minDistance=min_dist,
+            )
+
+        margin = 4
+        x_edges = np.linspace(margin, max(margin + 1, w_img - margin), cols + 1, dtype=np.int32)
+        y_edges = np.linspace(margin, max(margin + 1, h_img - margin), rows + 1, dtype=np.int32)
+        n_cells = cols * rows
+        per_cell = max(4, int(math.ceil(max_corners / float(n_cells))) + 2)
+
+        buckets: List[List[Tuple[float, float]]] = []
+        for r in range(rows):
+            y0, y1 = int(y_edges[r]), int(y_edges[r + 1])
+            if y1 - y0 < 12:
+                continue
+            for c in range(cols):
+                x0, x1 = int(x_edges[c]), int(x_edges[c + 1])
+                if x1 - x0 < 12:
+                    continue
+                tile = gray[y0:y1, x0:x1]
+                pts_cell = cv2.goodFeaturesToTrack(
+                    tile,
+                    maxCorners=per_cell,
+                    qualityLevel=q_level,
+                    minDistance=min_dist,
+                )
+                if pts_cell is not None and len(pts_cell) > 0:
+                    xy = pts_cell.reshape(-1, 2)
+                    buckets.append([(float(p[0] + x0), float(p[1] + y0)) for p in xy])
+
+        selected: List[Tuple[float, float]] = []
+        min_d2 = float(max(1, min_dist) ** 2)
+
+        def _try_add(px: float, py: float) -> bool:
+            if not (4.0 <= px <= w_img - 5.0 and 4.0 <= py <= h_img - 5.0):
+                return False
+            for sx, sy in selected:
+                dx = px - sx
+                dy = py - sy
+                if (dx * dx + dy * dy) < min_d2:
+                    return False
+            selected.append((px, py))
+            return True
+
+        # Round-robin across occupied cells so every textured sector stays represented
+        if buckets:
+            max_b = max(len(b) for b in buckets)
+            for idx in range(max_b):
+                if len(selected) >= max_corners:
+                    break
+                for b in buckets:
+                    if idx < len(b):
+                        _try_add(b[idx][0], b[idx][1])
+                        if len(selected) >= max_corners:
+                            break
+
+        # Top up globally on sparse / low-texture frames where few cells had corners
+        min_target = min(max_corners, max(int(self.vo_cfg.min_features_detect), max_corners // 2))
+        if len(selected) < min_target:
+            pts_global = cv2.goodFeaturesToTrack(
+                gray,
+                maxCorners=max_corners,
+                qualityLevel=q_level,
+                minDistance=min_dist,
+            )
+            if pts_global is not None and len(pts_global) > 0:
+                for p in pts_global.reshape(-1, 2):
+                    _try_add(float(p[0]), float(p[1]))
+                    if len(selected) >= max_corners:
+                        break
+
+        if not selected:
+            return None
+        return np.asarray(selected, dtype=np.float32).reshape(-1, 1, 2)
 
     def _pixels_to_rays_ned(self, pts_px: np.ndarray, att_rpy: np.ndarray) -> np.ndarray:
         """Undistort image pixels and rotate normalized camera rays into NED world frame."""
@@ -282,7 +395,8 @@ class AnchorRegistrationVIO:
         rays_ned = self._pixels_to_rays_ned(pts_px, att_rpy)
         down = rays_ned[:, 2]
         valid = down > 0.15
-        gnd_scale = float(height_m) / np.maximum(0.15, down)
+        h_proj = float(height_m) * float(getattr(self.vo_cfg, "optical_height_scale", 1.0))
+        gnd_scale = h_proj / np.maximum(0.15, down)
         return np.column_stack([rays_ned[:, 0] * gnd_scale, rays_ned[:, 1] * gnd_scale]), valid
 
     def _predict_anchor_pixels(self, att_rpy: np.ndarray, w_img: int, h_img: int) -> np.ndarray:
@@ -337,7 +451,8 @@ class AnchorRegistrationVIO:
         rays_ned = self._pixels_to_rays_ned(pts.reshape(-1, 2), att_rpy)
         down = rays_ned[:, 2]
         valid = down > 0.15
-        gnd_scale = max(0.3, float(height_m)) / np.maximum(0.15, down)
+        h_proj = max(0.3, float(height_m)) * float(getattr(self.vo_cfg, "optical_height_scale", 1.0))
+        gnd_scale = h_proj / np.maximum(0.15, down)
         gnd_ne = np.column_stack([rays_ned[:, 0] * gnd_scale, rays_ned[:, 1] * gnd_scale])
         pts_v = pts.reshape(-1, 1, 2)[valid]
         self._anc_pts = pts_v
@@ -468,7 +583,11 @@ class AnchorRegistrationVIO:
             shift_x = abs(float(mean_cur_px[0] - mean_anc_px[0])) / max(1.0, float(w_img))
             shift_y = abs(float(mean_cur_px[1] - mean_anc_px[1])) / max(1.0, float(h_img))
             geom_overlap = max(0.0, (1.0 - shift_x) * (1.0 - shift_y))
-            overlap = float(np.clip(min(geom_overlap, 0.5 * surv_frac + 0.5 * area_frac), 0.0, 1.0))
+            min_reg_inl = int(getattr(self.vo_cfg, "anchor_min_inliers", 25))
+            if surv_frac >= 0.30 and n_inl >= min_reg_inl and area_frac >= 0.35:
+                overlap = float(np.clip(geom_overlap, 0.0, 1.0))
+            else:
+                overlap = float(np.clip(min(geom_overlap, 0.5 * surv_frac + 0.5 * area_frac), 0.0, 1.0))
         else:
             overlap = float(surv_frac)
 
@@ -586,6 +705,13 @@ class AnchorRegistrationVIO:
                 reg_inliers=0,
             )
 
+        if self._pending_yaw_reanchor:
+            self._pending_yaw_reanchor = False
+            pts_yaw = self._detect_features(y_plane)
+            if pts_yaw is not None and len(pts_yaw) >= self.vo_cfg.min_inliers:
+                self._set_anchor(y_plane, pts_yaw, att, h_val, t_s, self._pos_ned[:2])
+                self._prev_raw_pos_ne = self._pos_ned[:2].copy()
+
         reg_ok, d_ne, n_inl, overlap, res_px, flow_px = self._register_to_anchor(y_plane, att, h_val)
         n_anc = int(len(self._anc_pts)) if self._anc_pts is not None else 0
         self._sigma_px = float(np.clip(0.85 * self._sigma_px + 0.15 * res_px, 0.25, 3.0))
@@ -693,9 +819,10 @@ class AnchorRegistrationVIO:
         if rejected:
             conf *= 0.65
 
-        # W4 honest sigma_v from SNR, inliers, speed, rotation rate/correlation, accel, and height (floor 0.15 m/s)
-        # Dynamic inflation during fast tilts / high rot_corr lets FC EKF (max(VISO_VEL_M_NSE, vel_cov) + quality)
-        # automatically reduce weight on tilted vision velocity without changing FC params.
+        # W4 honest sigma_v from SNR, inliers, speed, rotation rate/correlation, accel, and height (floor 0.15 m/s).
+        # Note: ArduPilot ODOMETRY ignores velocity_covariance and uses VISO_VEL_M_NSE (with quality only gating
+        # VISO_QUAL_MIN), whereas VISION_SPEED_ESTIMATE passes velocity covariance directly. Kept here for
+        # honest diagnostics, quality gating, and optional VISION_POSITION_SPEED output.
         ray_vel_noise = (self._sigma_px * max(0.5, h_val)) / (max(1.0, self.intr.f_eff_px) * max(0.08, self._kalman.tau_s))
         rot_corr_pen = 1.80 * max(0.0, float(self._rot_corr) - 0.25)
         tilt_rate_pen = 0.65 * max(0.0, gyro_mag - 0.18)
@@ -816,7 +943,11 @@ class RolloutController:
             elif new_est.status == "ANCHOR_FALLBACK":
                 soft_fail = True
                 fail_reason = "outlier_fallback"
-            elif new_est.rot_corr >= 0.75 and (legacy_est is None or float(legacy_est.rot_corr) + 0.15 < new_est.rot_corr):
+            elif (
+                new_est.rot_corr >= 0.75
+                and new_est.reg_inliers < max(self.min_reg_inliers, 40)
+                and (legacy_est is None or float(legacy_est.rot_corr) + 0.15 < new_est.rot_corr)
+            ):
                 soft_fail = True
                 fail_reason = f"rot_corr={new_est.rot_corr:.2f}"
         else:

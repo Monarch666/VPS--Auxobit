@@ -56,6 +56,12 @@ def _print_report(rep: VIOEvalReport) -> None:
         f"legScale={rep.disp_scale_median:.3f} (err={rep.disp_scale_error_pct:.2f}%, spdDep={rep.scale_depends_on_speed} r={rep.scale_speed_corr:.3f})  "
         f"calTOFF={rep.calibrated_toff_ms:+.1f}ms"
     )
+    if rep.nees is not None:
+        print(
+            f"NEES (2-DOF target~2.0, 95%<=5.99): "
+            f"posMean={rep.nees.pos_mean_nees:.2f} (med={rep.nees.pos_median_nees:.2f}, in95={100.0 * rep.nees.pos_in_95_pct:.1f}%, PErr={rep.nees.mean_pos_std_m:.2f}m, n={rep.nees.pos_count}) | "
+            f"velMean={rep.nees.vel_mean_nees:.2f} (med={rep.nees.vel_median_nees:.2f}, in95={100.0 * rep.nees.vel_in_95_pct:.1f}%, VErr={rep.nees.mean_vel_std_mps:.2f}m/s, n={rep.nees.vel_count})"
+        )
 
 
 def main() -> int:

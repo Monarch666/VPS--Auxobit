@@ -364,3 +364,125 @@ def test_dec9_1303_flight_bin_replay_passes_switch_jump_limits() -> None:
     assert rep.to_gps_stationary_max_sim_jump_m < 3.0
     assert rep.overall_pass is True
 
+
+def test_hover_jitter_does_not_inflate_vps_drift_and_uninit_no_drift_warn() -> None:
+    aligner = EKFLocalAligner(drift_warn_m=3.0)
+    # Uninitialized Set 3 must not raise misleading DRIFT HIGH warning (vps_drift=0.0m)
+    res_uninit = aligner.align(1.0, np.zeros(3), 0.1, None, False, False, source_set=3)
+    assert res_uninit.drift_warn is False
+
+    # Initialize on Set 1, switch to Set 3, jitter +/-1.5 cm at 20 Hz for 5 s
+    raw = np.array([0.0, 0.0, -15.0], dtype=np.float64)
+    for k in range(50):
+        aligner.align(2.0 + 0.05 * k, raw, 15.0, (0.0, 0.0), True, True, source_set=1)
+    rng = np.random.default_rng(7)
+    for k in range(100):
+        jit = raw.copy()
+        jit[:2] += rng.normal(0.0, 0.012, size=2)
+        res_vps = aligner.align(5.0 + 0.05 * k, jit, 15.0, (0.0, 0.0), True, True, source_set=3)
+    assert res_vps.vps_drift_m < 0.25
+
+
+def test_yaw_jump_exit_bumps_odometry_reset_counter() -> None:
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    cfg.camera.proc_width = 320
+    cfg.camera.proc_height = 240
+    cfg.safety.log_only = False
+    cfg.safety.enable_fc_send = True
+    cam = MockYBackend(320, 240, fps=20.0, max_frames=60)
+    cam.open()
+    app = MinimalVPSApp(cfg, camera_backend=cam, use_multiprocess_capture=False)
+    conn = _TestConn()
+    app.bridge.attach_connection_sync(conn)
+    snap = PiHealthSnapshot(1.0, 48.0, 0x0, [], [], "performance", 0.5, True, "OK")
+    try:
+        for idx in range(55):
+            s = cam.read_y_frame()
+            assert s is not None
+            t_s = s.timestamp_ns * 1e-9
+            yaw = math.radians(25.0) if idx >= 18 else 0.0
+            app.bridge.telemetry.update_attitude(t_s, 0.0, 0.0, yaw, gyro_rpy=np.zeros(3))
+            app.bridge.telemetry.update_gyro(t_s, np.zeros(3))
+            app.bridge.telemetry.update_local_position_ned(t_s, -15.0, x_n=0.1 * idx, y_e=0.0)
+            app.bridge.telemetry.update_rc_channels({7: 1051})
+            app.step_once(s.y_plane, s.timestamp_ns, s.seq, pi_snapshot=snap)
+    finally:
+        app.stop()
+    rsts = [int(m.reset_counter) for m in conn.sent if m.get_type() == "ODOMETRY"]
+    assert len(rsts) >= 20
+    # Must bump reset_counter at least on yaw-jump entry AND yaw-jump exit (>=2 bumps beyond initial)
+    assert max(rsts) - min(rsts) >= 2
+
+
+def test_continuous_set1_slow_gps_wander_does_not_spam_reset_counter() -> None:
+    """Cumulative slow drift > reset_step_thresh_m during steady Set 1 tracking must not bump reset_counter."""
+    aligner = EKFLocalAligner(
+        fast_tau_s=0.35,
+        normal_tau_s=1.5,
+        fast_window_s=2.5,
+        reset_step_thresh_m=0.50,
+    )
+    t0 = 10.0
+    # Warm past fast window (0..4s stationary)
+    for i in range(80):
+        res = aligner.align(
+            now_s=t0 + 0.05 * i,
+            vo_raw_pos_ned=np.array([0.0, 0.0, -15.0]),
+            height_m=15.0,
+            ekf_local_ne=(0.0, 0.0),
+            ekf_local_valid=True,
+            vo_healthy=True,
+            source_set=1,
+        )
+    assert res.reset_counter == 0
+
+    # Steady Set 1 flight with > 3 m cumulative smooth divergence between raw VO and GPS
+    for i in range(80, 380):
+        rel = 0.05 * (i - 80)
+        res = aligner.align(
+            now_s=t0 + 0.05 * i,
+            vo_raw_pos_ned=np.array([0.0, 0.0, -15.0]),
+            height_m=15.0,
+            ekf_local_ne=(0.25 * rel, 0.0),
+            ekf_local_valid=True,
+            vo_healthy=True,
+            source_set=1,
+        )
+    assert res.reset_counter == 0
+
+
+def test_pilot_yaw_turn_matching_gyro_not_flagged_and_single_fast_recovery_bump() -> None:
+    """Commanded RC4 yaw turns (matching GyrZ) must not falsely fire YAW JUMP,
+    uncommanded EKF yaw snaps (GyrZ=0) must still fire, and Set 3->1 7.6m recovery bumps reset_counter once."""
+    telem = FCTelemetryBuffer(HeightConfig())
+    t0 = 100.0
+    yaw = math.radians(336.0)
+    gz = math.radians(-74.0)
+    for k in range(20):
+        t = t0 + 0.033 * k
+        if 4 <= k <= 19:
+            yaw -= abs(gz) * 0.033
+            g_cur = gz
+        else:
+            g_cur = 0.0
+        telem.update_attitude(t, 0.0, 0.0, math.atan2(math.sin(yaw), math.cos(yaw)), gyro_rpy=np.array([0.0, 0.0, g_cur]))
+        supp, cnt, _ = telem.get_yaw_jump_status(t)
+        assert not supp and cnt == 0
+
+    # Uncommanded EKF snap (+22 deg with zero gyro) must still fire
+    telem.update_attitude(t0 + 0.70, 0.0, 0.0, math.atan2(math.sin(yaw + math.radians(22.0)), math.cos(yaw + math.radians(22.0))), gyro_rpy=np.zeros(3))
+    supp_bad, cnt_bad, reason_bad = telem.get_yaw_jump_status(t0 + 0.71)
+    assert supp_bad is True and cnt_bad == 1 and "YAW_STEP" in reason_bad
+
+    # Fast Set 3 -> Set 1 recovery with 7.6m shift must bump reset_counter once, not on every frame
+    aligner = EKFLocalAligner(fast_tau_s=0.35, normal_tau_s=1.5, fast_window_s=2.5, reset_step_thresh_m=0.50)
+    for i in range(40):
+        aligner.align(now_s=10.0 + 0.033 * i, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(0.0, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=1)
+    aligner.align(now_s=11.4, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(0.0, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=3)
+    for i in range(90):
+        res = aligner.align(now_s=11.5 + 0.033 * i, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(7.6, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=1)
+    assert res.reset_counter == 1
+
+
+
+

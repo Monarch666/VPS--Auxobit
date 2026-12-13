@@ -266,10 +266,13 @@ class EKFLocalAligner:
         self._last_t_s: float = -1e9
         self._last_src_set: int = 0
         self._fast_until_s: float = -1e9
+        self._fast_recovery_bumped: bool = False
         self._offset_hist: Deque[Tuple[float, float, float]] = deque(maxlen=150)
 
         self._prev_raw_ne: Optional[np.ndarray] = None
+        self._drift_ema_ne: Optional[np.ndarray] = None
         self._vps_drift_m: float = 0.0
+        self._pos_growth_base_m: float = 0.0
         self._last_aligned_ne = np.zeros(2, dtype=np.float64)
 
     @property
@@ -362,19 +365,24 @@ class EKFLocalAligner:
         # - On transition INTO Set 1 (from Set 3 / Set 2 / Unknown): unfreeze + start fast recovery window
         if src == 1 and self._last_src_set in (2, 3):
             self._fast_until_s = t_s + self.fast_window_s
+            self._fast_recovery_bumped = False
             self._frozen = False
             self._vps_drift_m = 0.0
         elif src == 3 and self._last_src_set != 3:
-            # Entering VPS set -> FREEZE immediately (snap drift start)
+            # Entering VPS set -> FREEZE immediately (snap drift & growth baselines)
             self._frozen = True
             self._vps_drift_m = 0.0
+            self._pos_growth_base_m = max(0.0, float(pos_growth_m))
             self._prev_raw_ne = raw_ne.copy()
+            self._drift_ema_ne = raw_ne.copy()
 
         # Update offset ONLY on Set 1 (GPS), when both EKF local pos and VO are healthy and no yaw jump
         if src == 1:
             self._frozen = False
             self._vps_drift_m = 0.0
+            self._pos_growth_base_m = max(0.0, float(pos_growth_m))
             self._prev_raw_ne = raw_ne.copy()
+            self._drift_ema_ne = raw_ne.copy()
             if ekf_ok and vo_healthy and not yaw_jump_active:
                 assert ekf_local_ne is not None
                 target_off = np.array([float(ekf_local_ne[0]) - float(raw_ne[0]), float(ekf_local_ne[1]) - float(raw_ne[1])], dtype=np.float64)
@@ -386,18 +394,34 @@ class EKFLocalAligner:
                 else:
                     tau = self.fast_tau_s if t_s <= self._fast_until_s else self.normal_tau_s
                     alpha = dt / (tau + dt)
-                    self._offset_ne = self._offset_ne + alpha * (target_off - self._offset_ne)
-                    if float(np.linalg.norm(self._offset_ne - self._last_reset_ref_offset)) > self.reset_step_thresh_m:
+                    step_ne = alpha * (target_off - self._offset_ne)
+                    self._offset_ne = self._offset_ne + step_ne
+                    step_m = float(np.linalg.norm(step_ne))
+                    cum_m = float(np.linalg.norm(self._offset_ne - self._last_reset_ref_offset))
+                    if (t_s <= self._fast_until_s and (step_m > self.reset_step_thresh_m or cum_m > self.reset_step_thresh_m) and not self._fast_recovery_bumped) or (
+                        t_s > self._fast_until_s and step_m > self.reset_step_thresh_m
+                    ):
                         self.bump_reset_counter()
                         reset_bumped = True
+                        if t_s <= self._fast_until_s:
+                            self._fast_recovery_bumped = True
+                    else:
+                        # Advance reference silently during smooth EMA convergence / steady Set 1 tracking
+                        self._last_reset_ref_offset = self._offset_ne.copy()
                 self._offset_hist.append((t_s, float(self._offset_ne[0]), float(self._offset_ne[1])))
         elif src == 3:
             # Strictly FROZEN on VPS set — never read EKF local pos into offset!
             self._frozen = True
             if self._prev_raw_ne is not None and vo_healthy and not yaw_jump_active:
-                step_m = float(np.linalg.norm(raw_ne - self._prev_raw_ne))
+                if self._drift_ema_ne is None:
+                    self._drift_ema_ne = self._prev_raw_ne.copy()
+                ema_alpha = dt / (0.35 + dt)
+                new_ema = self._drift_ema_ne + ema_alpha * (raw_ne - self._drift_ema_ne)
+                step_m = float(np.linalg.norm(new_ema - self._drift_ema_ne))
+                self._drift_ema_ne = new_ema
                 max_phys_m = max(0.25, 15.0 * max(0.01, dt))
-                self._vps_drift_m += min(step_m, max_phys_m)
+                if step_m >= 0.008:
+                    self._vps_drift_m += min(step_m, max_phys_m)
             self._prev_raw_ne = raw_ne.copy()
         else:
             # Unknown or Set 2 (middle / no horizontal source): hold last offset, never update, never mark aligned
@@ -456,11 +480,13 @@ class EKFLocalAligner:
         if not self._initialized or src in (0, 2):
             pos_std = 25.0
         elif src == 3:
-            pos_std = float(math.hypot(self.drift_floor_m, self.drift_growth_pct * self._vps_drift_m + max(0.0, float(pos_growth_m))))
+            net_growth_m = max(0.0, float(pos_growth_m) - self._pos_growth_base_m)
+            pos_std = float(math.hypot(self.drift_floor_m, self.drift_growth_pct * self._vps_drift_m + net_growth_m))
         else:
-            pos_std = float(math.hypot(self.drift_floor_m, max(0.0, float(pos_growth_m)) + min(2.0, 0.5 * span_2s)))
+            # Set 1 (GPS active): frame offset continuously removes prior anchor handoff growth
+            pos_std = float(math.hypot(self.drift_floor_m, min(2.0, 0.5 * span_2s)))
 
-        drift_warn = bool(src == 3 and pos_std > self.drift_warn_m)
+        drift_warn = bool(src == 3 and self._initialized and pos_std > self.drift_warn_m)
 
         return EKFLocalAlignmentResult(
             pos_ned_m=np.array([float(aligned_ne[0]), float(aligned_ne[1]), -h_val], dtype=np.float64),

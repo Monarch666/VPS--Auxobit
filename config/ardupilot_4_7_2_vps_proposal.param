@@ -1,14 +1,16 @@
 # ==============================================================================
 # ArduCopter 4.7.2 VIO Proposal — MicoAir 405v2 + Pi IMX296 VPS
 # ==============================================================================
-# Baseline audited against Dec 8 (68.5m) and Dec 9 (35.7m, 2026-12-09_10-45-27.bin) logs
-#   Firmware observed in .bin: ArduCopter V4.7.2 (fb773567) on MicoAir405v2
-#   Baseline issues observed:
-#     - EK3_SRC3_VELXY = 0 (ExternalNav velocity disabled; Set 3 fused POSXY=6 only -> 0.65 m/s EKF drift)
-#     - VISO_POS_M_NSE = 10.0 (too loose once VISP step jumps <= 0.20 m/frame)
-#     - VISO_DELAY_MS = 40 (measured Pi VPS_LATMS mean = 31.2 ms in Dec 9, 30.1 ms in Dec 8;
-#       ODOMETRY.time_usec now stamped at mid-exposure capture time eliminating 245.6 ms RTime delay)
-#     - MAV1_RAW_SENS = 50 Hz (ArduPilot 4.7 MAVn_ param cap is 50 Hz; VPS_GYRHZ = 100 Hz)
+# Baseline audited against Dec 8 (68.5m), Dec 9 (35.7m), Dec 10 (16:54), and Dec 11 (12:53) logs
+#   Firmware observed in .bin: ArduCopter V4.7.2 on MicoAir405v2
+#   Dec 10/11 issues observed:
+#     - ~0.67 Hz growing Roll/Pitch circular oscillation in Set 3 (241.6-246.3s, 358.3-362.7s Dec 11),
+#       while Set 1 GPS damped it in ~1 s: caused by INS_GYRO_FILTER=10 + soft ATC_RAT_RLL/PIT (P=0.06,
+#       D=0.0009) + uncompensated velocity loop phase lag with fixed ODOMETRY VISO_VEL_M_NSE=0.30.
+#     - Measured Pi VPS_LATMS median = 46.1 ms (RTime_delay = 53.3 ms in Dec 11)
+#     - Y-axis VIBE median = 17.26 m/s^2, max = 29.55 m/s^2 with INS_HNTCH_ENABLE=0
+#     - COMPASS_MOTCT=2 (current) had no current sensor; Dec 11 recalibration cut airborne mag
+#       norm delta from +7.4% (Dec 10) to +3.9% (Dec 11) and heading error from +22.5 deg to +0.12 deg.
 #
 # IMPORTANT SAFETY & WHITELIST NOTES:
 #   1. Pi-side OutboundChokepoint whitelist and HealthGate flight gating remain
@@ -29,6 +31,8 @@ EK3_SRC1_VELXY,3
 EK3_SRC1_VELZ,3
 EK3_SRC1_YAW,1
 
+# If Set 3 exhibits 0.6-0.7 Hz Roll/Pitch circling under ODOMETRY, set EK3_SRC3_VELXY=0 first
+# (position-only hold checkout) OR raise VISO_VEL_M_NSE=0.60 below while tuning INS_GYRO_FILTER.
 EK3_SRC3_POSXY,6
 EK3_SRC3_VELXY,6
 EK3_SRC3_POSZ,1
@@ -52,15 +56,28 @@ VISO_POS_Z,0.07
 VISO_SCALE,1.0
 VISO_QUAL_MIN,-1
 
-# Measured mean latency: 31.2 ms in Dec 9 log (30.1 ms in Dec 8); was 40 ms
-VISO_DELAY_MS,31
+# Measured Pi->FC pipeline latency: median VPS_LATMS=46.1 ms (RTime_delay=53.3 ms in Dec 11)
+VISO_DELAY_MS,46
 
-# Velocity measurement noise floor (m/s) from Dec 9 anchor-Kalman replay (~0.17 m/s at 35 m hover);
-# EKF uses max(VISO_VEL_M_NSE, ODOMETRY.velocity_covariance).
-VISO_VEL_M_NSE,0.20
+# Velocity measurement noise floor (m/s):
+# NOTE: ArduPilot ODOMETRY ignores velocity_covariance and feeds VISO_VEL_M_NSE directly into
+# writeExtNavVelData (quality only gates VISO_QUAL_MIN); VISION_POSITION_SPEED uses covariance.
+# Dec 11 velMean NEES was 4.03 at 0.30; use 0.60 while tuning Set 3 (or switch vo_message_type to
+# VISION_POSITION_SPEED after props-off bench verification).
+VISO_VEL_M_NSE,0.60
 VISO_YAW_M_NSE,0.50
 
-# ArduCopter 4.7.2 quality-interpolated velocity error bounds (match current defaults)
+# ------------------------------------------------------------------------------
+# 2b. Airframe & Compass Stabilization (Dec 10/11 audit prerequisites)
+# ------------------------------------------------------------------------------
+# Default 20 Hz removes ~15-20 ms attitude phase lag added by INS_GYRO_FILTER=10
+INS_GYRO_FILTER,20
+# Throttle-based motor compensation (no current sensor fitted) — run CompassMot afterwards
+COMPASS_MOTCT,1
+# Note: Run AutoTune in GPS mode and enable INS_HNTCH_* (from INS_LOG_BAT_MASK FFT) to tame
+# 17.3-29.5 m/s^2 Y-axis VIBE and eliminate the 2-2.5 deg Roll/Pitch overshoot.
+
+# Body-frame odom (VISION_POSITION_DELTA) velocity error bounds (not used by MAVLink ODOMETRY ExtNav)
 EK3_VIS_VERR_MIN,0.10
 EK3_VIS_VERR_MAX,0.90
 

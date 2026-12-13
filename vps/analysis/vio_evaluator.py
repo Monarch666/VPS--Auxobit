@@ -78,6 +78,22 @@ class PosErrorMetrics:
 
 
 @dataclass
+class NEESMetrics:
+    """2-DOF Normalized Estimation Error Squared (target E[NEES] ~ 2.0, <= 5.991 at 95%)."""
+
+    pos_count: int = 0
+    pos_mean_nees: float = 0.0
+    pos_median_nees: float = 0.0
+    pos_in_95_pct: float = 0.0
+    mean_pos_std_m: float = 0.0
+    vel_count: int = 0
+    vel_mean_nees: float = 0.0
+    vel_median_nees: float = 0.0
+    vel_in_95_pct: float = 0.0
+    mean_vel_std_mps: float = 0.0
+
+
+@dataclass
 class VIOEvalReport:
     path: str
     source_label: str
@@ -100,9 +116,10 @@ class VIOEvalReport:
     scale_speed_corr: float = 0.0
     scale_depends_on_speed: bool = False
     calibrated_toff_ms: float = 0.0
+    nees: Optional[NEESMetrics] = None
 
     def to_dict(self) -> Dict[str, object]:
-        return {
+        out: Dict[str, object] = {
             "path": self.path,
             "source_label": self.source_label,
             "duration_s": round(self.duration_s, 2),
@@ -125,6 +142,9 @@ class VIOEvalReport:
             "scale_depends_on_speed": bool(self.scale_depends_on_speed),
             "calibrated_toff_ms": round(self.calibrated_toff_ms, 2),
         }
+        if self.nees is not None:
+            out["nees"] = asdict(self.nees)
+        return out
 
 
 @dataclass
@@ -158,6 +178,8 @@ class ExtractedFlightData:
     visp_t: np.ndarray
     visp_px: np.ndarray
     visp_py: np.ndarray
+    visv_verr: Optional[np.ndarray] = None
+    visp_perr: Optional[np.ndarray] = None
 
 
 def _safe_corr(a: np.ndarray, b: np.ndarray) -> float:
@@ -284,8 +306,8 @@ def extract_flight_data(bin_path: str | Path) -> ExtractedFlightData:
     xkf_rows: List[Tuple[float, float, float, float, float, float]] = []
     att_rows: List[Tuple[float, float, float, float]] = []
     imu_rows: List[Tuple[float, float, float, float]] = []
-    visv_rows: List[Tuple[float, float, float, float]] = []
-    visp_rows: List[Tuple[float, float, float]] = []
+    visv_rows: List[Tuple[float, float, float, float, float]] = []
+    visp_rows: List[Tuple[float, float, float, float]] = []
 
     while True:
         msg = conn.recv_match(
@@ -360,6 +382,7 @@ def extract_flight_data(bin_path: str | Path) -> ExtractedFlightData:
                     float(getattr(msg, "RTimeUS", 0.0)) * 1e-6,
                     float(msg.VX),
                     float(msg.VY),
+                    float(getattr(msg, "VErr", 0.0)),
                 )
             )
         elif mtype == "VISP":
@@ -368,6 +391,7 @@ def extract_flight_data(bin_path: str | Path) -> ExtractedFlightData:
                     float(msg.TimeUS) * 1e-6,
                     float(msg.PX),
                     float(msg.PY),
+                    float(getattr(msg, "PErr", 0.0)),
                 )
             )
 
@@ -383,8 +407,8 @@ def extract_flight_data(bin_path: str | Path) -> ExtractedFlightData:
     xa = np.asarray(xkf_rows, dtype=np.float64) if xkf_rows else np.zeros((0, 6), dtype=np.float64)
     aa = np.asarray(att_rows, dtype=np.float64) if att_rows else np.zeros((0, 4), dtype=np.float64)
     ia = np.asarray(imu_rows, dtype=np.float64) if imu_rows else np.zeros((0, 4), dtype=np.float64)
-    va = np.asarray(visv_rows, dtype=np.float64) if visv_rows else np.zeros((0, 4), dtype=np.float64)
-    pa = np.asarray(visp_rows, dtype=np.float64) if visp_rows else np.zeros((0, 3), dtype=np.float64)
+    va = np.asarray(visv_rows, dtype=np.float64) if visv_rows else np.zeros((0, 5), dtype=np.float64)
+    pa = np.asarray(visp_rows, dtype=np.float64) if visp_rows else np.zeros((0, 4), dtype=np.float64)
 
     if ia.shape[0] >= 2:
         dts = np.diff(ia[:, 0])
@@ -423,6 +447,8 @@ def extract_flight_data(bin_path: str | Path) -> ExtractedFlightData:
         visp_t=pa[:, 0],
         visp_px=pa[:, 1],
         visp_py=pa[:, 2],
+        visv_verr=va[:, 4],
+        visp_perr=pa[:, 3],
     )
 
 
@@ -510,6 +536,100 @@ def calibrate_toff_ms_from_flight(flight: ExtractedFlightData) -> float:
     return best_ms
 
 
+def _compute_nees_metrics(
+    flight: ExtractedFlightData,
+    vis_t: np.ndarray,
+    vis_vx: np.ndarray,
+    vis_vy: np.ndarray,
+    vis_pos_t: np.ndarray,
+    vis_px: np.ndarray,
+    vis_py: np.ndarray,
+    best_lag_s: float,
+    vis_pos_std: Optional[np.ndarray],
+    vis_vel_std: Optional[np.ndarray],
+) -> Optional[NEESMetrics]:
+    """Compute 2-DOF position and velocity NEES (target E[NEES] ~ 2.0) against GPS truth."""
+    if vis_pos_std is None and vis_vel_std is None:
+        return None
+    if flight.gps_t.size < 5:
+        return None
+
+    t_lo = max(float(flight.gps_t[0]), float(flight.xkf_t[0])) if flight.xkf_t.size else float(flight.gps_t[0])
+    t_hi = min(float(flight.gps_t[-1]), float(flight.xkf_t[-1])) if flight.xkf_t.size else float(flight.gps_t[-1])
+
+    pos_count = 0
+    pos_mean = 0.0
+    pos_med = 0.0
+    pos_in95 = 0.0
+    mean_pstd = 0.0
+    if vis_pos_std is not None and vis_pos_std.size == vis_pos_t.size and vis_pos_t.size >= 10:
+        h_p = np.interp(vis_pos_t, flight.xkf_t, flight.xkf_h) if flight.xkf_t.size >= 2 else np.full(vis_pos_t.size, 10.0)
+        mp = (
+            (vis_pos_t >= t_lo)
+            & (vis_pos_t <= t_hi)
+            & (h_p >= 2.0)
+            & np.isfinite(vis_pos_std)
+            & (vis_pos_std > 0.05)
+            & (vis_pos_std < 50.0)
+        )
+        if int(np.sum(mp)) >= 10:
+            gp_n = np.interp(vis_pos_t[mp], flight.gps_t, flight.gps_n)
+            gp_e = np.interp(vis_pos_t[mp], flight.gps_t, flight.gps_e)
+            dn = vis_px[mp] - gp_n
+            de = vis_py[mp] - gp_e
+            dn = dn - float(np.median(dn))
+            de = de - float(np.median(de))
+            sig_p = vis_pos_std[mp]
+            nees_p = (dn ** 2 + de ** 2) / (sig_p ** 2)
+            pos_count = int(nees_p.size)
+            pos_mean = float(np.mean(nees_p))
+            pos_med = float(np.median(nees_p))
+            pos_in95 = float(np.mean(nees_p <= 5.991))
+            mean_pstd = float(np.mean(sig_p))
+
+    vel_count = 0
+    vel_mean = 0.0
+    vel_med = 0.0
+    vel_in95 = 0.0
+    mean_vstd = 0.0
+    if vis_vel_std is not None and vis_vel_std.size == vis_t.size and vis_t.size >= 10:
+        h_v = np.interp(vis_t, flight.xkf_t, flight.xkf_h) if flight.xkf_t.size >= 2 else np.full(vis_t.size, 10.0)
+        mv = (
+            (vis_t >= t_lo)
+            & (vis_t <= t_hi)
+            & (h_v >= 2.0)
+            & np.isfinite(vis_vel_std)
+            & (vis_vel_std > 0.03)
+            & (vis_vel_std < 20.0)
+        )
+        if int(np.sum(mv)) >= 10:
+            tv_m = vis_t[mv] - float(best_lag_s)
+            gv_n = np.interp(tv_m, flight.gps_t, flight.gps_vn)
+            gv_e = np.interp(tv_m, flight.gps_t, flight.gps_ve)
+            sig_v = vis_vel_std[mv]
+            nees_v = ((vis_vx[mv] - gv_n) ** 2 + (vis_vy[mv] - gv_e) ** 2) / (sig_v ** 2)
+            vel_count = int(nees_v.size)
+            vel_mean = float(np.mean(nees_v))
+            vel_med = float(np.median(nees_v))
+            vel_in95 = float(np.mean(nees_v <= 5.991))
+            mean_vstd = float(np.mean(sig_v))
+
+    if pos_count == 0 and vel_count == 0:
+        return None
+    return NEESMetrics(
+        pos_count=pos_count,
+        pos_mean_nees=pos_mean,
+        pos_median_nees=pos_med,
+        pos_in_95_pct=pos_in95,
+        mean_pos_std_m=mean_pstd,
+        vel_count=vel_count,
+        vel_mean_nees=vel_mean,
+        vel_median_nees=vel_med,
+        vel_in_95_pct=vel_in95,
+        mean_vel_std_mps=mean_vstd,
+    )
+
+
 def evaluate_arrays_vs_gps(
     flight: ExtractedFlightData,
     vis_t: np.ndarray,
@@ -524,6 +644,8 @@ def evaluate_arrays_vs_gps(
     snr_series: Optional[np.ndarray] = None,
     conf_series: Optional[np.ndarray] = None,
     limited_series: Optional[np.ndarray] = None,
+    vis_pos_std: Optional[np.ndarray] = None,
+    vis_vel_std: Optional[np.ndarray] = None,
 ) -> VIOEvalReport:
     """Compute all VIO-vs-GPS quality metrics given vision velocity/position arrays."""
     if f_eff_px is None:
@@ -733,6 +855,20 @@ def evaluate_arrays_vs_gps(
     # Calibrated static TOFF estimate (ms) across recorded flight
     cal_toff_ms = calibrate_toff_ms_from_flight(flight)
 
+    all_lag = bands["all"].best_lag_s if "all" in bands else 0.0
+    nees_metrics = _compute_nees_metrics(
+        flight=flight,
+        vis_t=vis_t,
+        vis_vx=vis_vx,
+        vis_vy=vis_vy,
+        vis_pos_t=vis_pos_t,
+        vis_px=vis_px,
+        vis_py=vis_py,
+        best_lag_s=all_lag,
+        vis_pos_std=vis_pos_std,
+        vis_vel_std=vis_vel_std,
+    )
+
     return VIOEvalReport(
         path=flight.path,
         source_label=source_label,
@@ -755,6 +891,7 @@ def evaluate_arrays_vs_gps(
         scale_speed_corr=scale_spd_corr,
         scale_depends_on_speed=scale_spd_dep,
         calibrated_toff_ms=cal_toff_ms,
+        nees=nees_metrics,
     )
 
 
@@ -771,6 +908,8 @@ def evaluate_bin_log(bin_path: str | Path) -> VIOEvalReport:
         vis_py=flight.visp_py,
         source_label="RECORDED_BIN",
         vis_rtime_s=flight.visv_rtime_s,
+        vis_pos_std=flight.visp_perr,
+        vis_vel_std=flight.visv_verr,
     )
 
 
@@ -819,6 +958,8 @@ def replay_bin_with_improved_vio(
     out_snr = np.zeros(n_steps, dtype=np.float64)
     out_conf = np.zeros(n_steps, dtype=np.float64)
     out_lim = np.zeros(n_steps, dtype=np.float64)
+    out_pstd = np.zeros(n_steps, dtype=np.float64)
+    out_vstd = np.zeros(n_steps, dtype=np.float64)
 
     f_eff = float(vo.intr.f_eff_px)
     prev_pos_n = float(true_n[0])
@@ -979,6 +1120,8 @@ def replay_bin_with_anchor_vio(
     out_snr = np.zeros(n_steps, dtype=np.float64)
     out_conf = np.zeros(n_steps, dtype=np.float64)
     out_lim = np.zeros(n_steps, dtype=np.float64)
+    out_pstd = np.zeros(n_steps, dtype=np.float64)
+    out_vstd = np.zeros(n_steps, dtype=np.float64)
 
     kalman.reset(np.array([float(true_n[0]), float(true_e[0])], dtype=np.float64))
     anc_pos = np.array([float(true_n[0]), float(true_e[0])], dtype=np.float64)
@@ -1020,6 +1163,8 @@ def replay_bin_with_anchor_vio(
         out_snr[i] = snr
         out_conf[i] = float(np.clip(0.85 - (0.3 if rejected else 0.0), 0.2, 0.98))
         out_lim[i] = 1.0 if (snr < 2.0 and (h_val > 20.0 or vel_std >= 0.15)) else 0.0
+        out_pstd[i] = float(np.clip(pos_std + 0.012 * handoffs, 0.06, 15.0))
+        out_vstd[i] = float(max(0.15, vel_std))
 
     rep = evaluate_arrays_vs_gps(
         flight=flight,
@@ -1034,6 +1179,8 @@ def replay_bin_with_anchor_vio(
         snr_series=out_snr,
         conf_series=out_conf,
         limited_series=out_lim,
+        vis_pos_std=out_pstd,
+        vis_vel_std=out_vstd,
     )
     rep.calibrated_toff_ms = float(fixed_toff_ms)
     return rep
@@ -1090,6 +1237,8 @@ def replay_recorded_dataset(
     py_list: List[float] = []
     snr_list: List[float] = []
     conf_list: List[float] = []
+    pstd_list: List[float] = []
+    vstd_list: List[float] = []
     used_jpegs = False
     rollout_switches = 0
 
@@ -1138,6 +1287,8 @@ def replay_recorded_dataset(
             py_list.append(float(est.pos_ned_m[1]))
             snr_list.append(float(est.snr))
             conf_list.append(float(est.confidence))
+            pstd_list.append(float(est.pos_std_m))
+            vstd_list.append(float(est.vel_std_mps))
     finally:
         if avi_cap is not None:
             avi_cap.release()
@@ -1180,6 +1331,8 @@ def replay_recorded_dataset(
             f_eff_px=float(new_vo.intr.f_eff_px),
             snr_series=np.asarray(snr_list, dtype=np.float64),
             conf_series=np.asarray(conf_list, dtype=np.float64),
+            vis_pos_std=np.asarray(pstd_list, dtype=np.float64),
+            vis_vel_std=np.asarray(vstd_list, dtype=np.float64),
         )
         summary["report"] = rep.to_dict()
     return summary
@@ -1670,3 +1823,214 @@ def simulate_ekf_alignment_on_bin(
         sim_reset_counter=sim_rstc_arr,
         sim_odom_gaps=odom_gaps,
     )
+
+
+def compare_vo_message_modes(
+    recording_csv: Optional[str | Path] = None,
+    bin_path: Optional[str | Path] = None,
+    config_path: str | Path = "config/pi4_imx296.yaml",
+    rate_hz: float = 30.0,
+    baudrate: int = 115200,
+    fixed_viso_vel_m_nse: float = 0.30,
+) -> Dict[str, object]:
+    """Offline/bench comparison of MAVLink `ODOMETRY` vs `VISION_POSITION_SPEED` (`VISION_POSITION_ESTIMATE` + `VISION_SPEED_ESTIMATE`).
+
+    Measures exact MAVLink 2 wire sizes/bandwidth, outbound chokepoint compliance, dynamic `VErr`
+    propagation vs ArduPilot's `VISO_VEL_M_NSE` clamp, and 2-DOF velocity NEES on recorded flight data.
+    """
+    from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+    from vps.mavlink.bridge import MAVLink2Bridge
+    from vps.mavlink.frame_alignment import EKFLocalAlignmentResult
+
+    class _WireCaptureConn:
+        def __init__(self) -> None:
+            self.enc = mavlink2.MAVLink(None, srcSystem=8, srcComponent=197)
+            self.msgs: List[object] = []
+            self.wire_bytes: List[int] = []
+            self.mav = self
+
+        def __getattr__(self, name: str):
+            if name.endswith("_send"):
+                enc_fn = getattr(self.enc, name[:-5] + "_encode")
+
+                def _cap(*args, **kwargs):
+                    m = enc_fn(*args, **kwargs)
+                    raw = m.pack(self.enc)
+                    self.msgs.append(m)
+                    self.wire_bytes.append(len(raw))
+                    return m
+
+                return _cap
+            return getattr(self.enc, name)
+
+        def recv_match(self, blocking: bool = False):
+            return None
+
+    base_cfg = VPSConfig.from_yaml(config_path) if Path(config_path).is_file() else VPSConfig()
+    mode_results: Dict[str, Dict[str, object]] = {}
+    sample_stds = [0.15, 0.22, 0.45, 0.85, 1.40, 2.20]
+
+    for mode_name in ("ODOMETRY", "VISION_POSITION_SPEED"):
+        cfg_m = VPSConfig.from_yaml(config_path) if Path(config_path).is_file() else VPSConfig()
+        cfg_m.safety.log_only = False
+        cfg_m.safety.enable_fc_send = True
+        cfg_m.mavlink.vo_message_type = mode_name
+        cfg_m.mavlink.udp_mirror_target = ""
+
+        conn = _WireCaptureConn()
+        bridge = MAVLink2Bridge(cfg_m.mavlink, cfg_m.height, cfg_m.safety)
+        bridge.attach_connection_sync(conn)
+
+        pose = EKFLocalAlignmentResult(
+            pos_ned_m=np.array([1.2, -0.8, -15.0], dtype=np.float64),
+            offset_ne_m=np.zeros(2, dtype=np.float64),
+            offset_frozen=False,
+            aligned=True,
+            reason="ALIGNED",
+            offset_span_2s_m=0.05,
+            pos_std_m=0.45,
+            vps_drift_m=0.0,
+            drift_warn=False,
+            reset_counter=1,
+            reset_bumped=False,
+        )
+        t0_ns = 100_000_000_000
+        bridge.clock_sync.update_from_system_time(fc_boot_ms=10_000, rx_mono_ns=t0_ns)
+
+        tx_verr_observed: List[float] = []
+        tx_qual_observed: List[int] = []
+        ok_all = True
+        for i, vstd in enumerate(sample_stds):
+            cap_ns = t0_ns + i * 33_333_333
+            ok = bridge.send_odometry(
+                capture_mono_ns=cap_ns,
+                aligned_pose=pose,
+                vel_body_mps=np.array([0.4, -0.2, 0.0], dtype=np.float64),
+                attitude_rpy_rad=np.array([0.02, -0.01, 0.5], dtype=np.float64),
+                confidence=max(0.2, 1.0 - 0.3 * i),
+                vel_std_mps=float(vstd),
+                pos_std_m=0.45,
+                tx_mono_ns=cap_ns + 25_000_000,
+            )
+            ok_all = ok_all and bool(ok)
+
+        for msg in conn.msgs:
+            mt = msg.get_type()
+            if mt == "ODOMETRY":
+                # ArduPilot ODOMETRY handler ignores velocity_covariance and uses VISO_VEL_M_NSE
+                tx_verr_observed.append(float(fixed_viso_vel_m_nse))
+                tx_qual_observed.append(int(getattr(msg, "quality", 0)))
+            elif mt == "VISION_SPEED_ESTIMATE":
+                cov = list(getattr(msg, "covariance", [fixed_viso_vel_m_nse ** 2]))
+                v_var = 0.5 * (float(cov[0]) + float(cov[4])) if len(cov) >= 5 else float(cov[0])
+                tx_verr_observed.append(float(math.sqrt(max(0.0, v_var))))
+
+        total_bytes = int(sum(conn.wire_bytes))
+        frames = len(sample_stds)
+        bytes_per_frame = float(total_bytes / max(1, frames))
+        bps = bytes_per_frame * float(rate_hz) * 10.0  # 10 bits/byte (8N1)
+        cp_stats = bridge.chokepoint.stats()
+        mode_results[mode_name] = {
+            "send_ok": ok_all,
+            "chokepoint_allowed": int(cp_stats.allowed_count),
+            "chokepoint_blocked": int(cp_stats.blocked_count),
+            "msg_types": sorted({m.get_type() for m in conn.msgs}),
+            "packets_per_frame": int(round(len(conn.msgs) / max(1, frames))),
+            "bytes_per_frame": round(bytes_per_frame, 1),
+            "wire_kbps_at_rate": round(bps / 1000.0, 2),
+            "uart_115200_pct": round(100.0 * bps / max(1, baudrate), 2),
+            "dynamic_verr_passed_to_ekf3": mode_name == "VISION_POSITION_SPEED",
+            "verr_input_mps": sample_stds,
+            "verr_seen_by_ekf3_mps": [round(x, 3) for x in tx_verr_observed],
+            "odometry_quality_pct": tx_qual_observed if tx_qual_observed else None,
+        }
+
+    flight_eval: Dict[str, object] = {}
+    if recording_csv is not None and bin_path is not None and Path(recording_csv).is_file() and Path(bin_path).is_file():
+        rep = replay_recorded_dataset(
+            recording_csv=recording_csv,
+            bin_path=bin_path,
+            config_path=config_path,
+            use_new_estimator=True,
+        )
+        rep_dict = rep.get("report") if isinstance(rep, dict) else None
+        flight = extract_flight_data(bin_path)
+        csv_rows = list(csv.DictReader(Path(recording_csv).open(encoding="utf-8")))
+        ts_csv = np.array([float(r["timestamp_ns"]) * 1e-9 for r in csv_rows], dtype=np.float64)
+        shift = float(flight.xkf_t[0] - ts_csv[0]) if (flight.xkf_t.size and ts_csv.size) else 0.0
+
+        # Re-run velocity NEES under fixed VErr=VISO_VEL_M_NSE vs dynamic vel_std_mps from anchor replay
+        cfg_r = VPSConfig.from_yaml(config_path) if Path(config_path).is_file() else VPSConfig()
+        avi_p = Path(recording_csv).with_suffix(".avi")
+        if avi_p.is_file() and ts_csv.size >= 20:
+            cap = cv2.VideoCapture(str(avi_p))
+            first_ok, first_bgr = cap.read()
+            if first_ok and first_bgr is not None:
+                fh, fw = first_bgr.shape[:2]
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                cfg_r.camera.proc_width = int(fw)
+                cfg_r.camera.proc_height = int(fh)
+                cfg_r.camera.roi_width = 0
+                cfg_r.camera.roi_height = 0
+                cfg_r.height.max_height_m = max(cfg_r.height.max_height_m, 120.0)
+                vo_r = AnchorRegistrationVIO(cfg_r.camera, cfg_r.vo, cfg_r.height)
+                t_a, vx_a, vy_a, px_a, py_a, ps_a, vs_a = [], [], [], [], [], [], []
+                try:
+                    for row in csv_rows:
+                        ok_f, bgr = cap.read()
+                        if not ok_f or bgr is None:
+                            continue
+                        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+                        t_r = float(row["timestamp_ns"]) * 1e-9
+                        h_r = float(row.get("h_m", 10.0))
+                        att_r = np.array([float(row.get("roll_rad", 0.0)), float(row.get("pitch_rad", 0.0)), float(row.get("yaw_rad", 0.0))], dtype=np.float64)
+                        gyro_r = np.array([float(row.get("gx_rads", 0.0)), float(row.get("gy_rads", 0.0)), float(row.get("gz_rads", 0.0))], dtype=np.float64)
+                        est_r = vo_r.process_frame(gray, t_r, h_r if h_r > 0 else 10.0, att_r, gyro_rad_s=gyro_r, ignore_height_bounds=True)
+                        t_a.append(t_r + shift)
+                        vx_a.append(float(est_r.vel_ned_mps[0]))
+                        vy_a.append(float(est_r.vel_ned_mps[1]))
+                        px_a.append(float(est_r.pos_ned_m[0]))
+                        py_a.append(float(est_r.pos_ned_m[1]))
+                        ps_a.append(float(est_r.pos_std_m))
+                        vs_a.append(float(est_r.vel_std_mps))
+                finally:
+                    cap.release()
+                ta = np.asarray(t_a, dtype=np.float64)
+                fixed_vs = np.full(ta.size, float(fixed_viso_vel_m_nse), dtype=np.float64)
+                dyn_vs = np.asarray(vs_a, dtype=np.float64)
+                rep_fixed = evaluate_arrays_vs_gps(
+                    flight, ta, np.asarray(vx_a), np.asarray(vy_a), ta, np.asarray(px_a), np.asarray(py_a),
+                    source_label="SIM_ODOMETRY_FIXED_VERR", f_eff_px=float(vo_r.intr.f_eff_px),
+                    vis_pos_std=np.asarray(ps_a), vis_vel_std=fixed_vs,
+                )
+                rep_dyn = evaluate_arrays_vs_gps(
+                    flight, ta, np.asarray(vx_a), np.asarray(vy_a), ta, np.asarray(px_a), np.asarray(py_a),
+                    source_label="SIM_VISION_POS_SPEED_DYN_VERR", f_eff_px=float(vo_r.intr.f_eff_px),
+                    vis_pos_std=np.asarray(ps_a), vis_vel_std=dyn_vs,
+                )
+                flight_eval = {
+                    "frames_replayed": int(ta.size),
+                    "odometry_fixed_verr_0_30_nees": asdict(rep_fixed.nees) if rep_fixed.nees is not None else None,
+                    "vision_pos_speed_dyn_verr_nees": asdict(rep_dyn.nees) if rep_dyn.nees is not None else None,
+                    "replay_summary": {k: v for k, v in rep.items() if k != "report"} if isinstance(rep, dict) else None,
+                    "replay_report": rep_dict,
+                }
+        elif rep_dict is not None:
+            flight_eval = {"replay_report": rep_dict}
+    elif bin_path is not None and Path(bin_path).is_file():
+        rep_bin = evaluate_bin_log(bin_path)
+        flight_eval = {"bin_report": rep_bin.to_dict()}
+
+    return {
+        "rate_hz": float(rate_hz),
+        "baudrate": int(baudrate),
+        "fixed_viso_vel_m_nse": float(fixed_viso_vel_m_nse),
+        "modes": mode_results,
+        "flight_eval": flight_eval,
+        "recommendation": (
+            "ODOMETRY stays the single-packet default until a props-off bench test confirms "
+            "VISION_POSITION_SPEED fusion rate; VISION_POSITION_SPEED sends 2 packets/frame using "
+            "less wire bytes than ODOMETRY and passes dynamic vel_std_mps directly into EKF3 so "
+            "fast/noisy legs raise VErr without sacrificing calm hover weighting."
+        ),
+    }

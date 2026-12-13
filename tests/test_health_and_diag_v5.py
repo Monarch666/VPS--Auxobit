@@ -265,6 +265,24 @@ def test_vps_gate_codes_txhz_ready_gating_and_rate_limited_statustext() -> None:
     assert d_ready.vps_ready is True
     assert d_ready.statustext_alert == "VPS: READY FOR SWITCH"
 
+    # 2 Hz hysteresis: small dip to 23.5 Hz (< 24.0, >= 22.0) must NOT chatter TX_LOW once steady at >= 24 Hz
+    wd3 = SupervisorWatchdog()
+    g3 = HealthGate(watchdog=wd3, min_confidence=0.45, ready_streak_required=2, min_ready_tx_hz=24.0)
+    for k in range(3):
+        tk = 20.0 + k * 0.05
+        wd3.record_frame(tk)
+        wd3.record_fc_telemetry(tk)
+        g3.evaluate(vo_ok, now_s=tk, pi_snapshot=_clean_pi_snap(tk), tx_hz=29.0, tx_count=5 + k)
+    wd3.record_frame(20.15)
+    wd3.record_fc_telemetry(20.15)
+    d_dip = g3.evaluate(vo_ok, now_s=20.15, pi_snapshot=_clean_pi_snap(20.15), tx_hz=23.5, tx_count=8)
+    assert d_dip.vps_ready is True
+    wd3.record_frame(20.20)
+    wd3.record_fc_telemetry(20.20)
+    d_drop = g3.evaluate(vo_ok, now_s=20.20, pi_snapshot=_clean_pi_snap(20.20), tx_hz=21.0, tx_count=9)
+    assert d_drop.vps_ready is False
+    assert "TX_LOW" in d_drop.reason
+
 
 def test_sysid_adoption_stream_rates_and_bench_fake_height_armed_lockout(tmp_path) -> None:
     import io

@@ -206,6 +206,8 @@ class AnchorRegistrationVIO:
         self.height_cfg = height_cfg if height_cfg is not None else HeightConfig()
         self.intr = self.cam_cfg.scaled_intrinsics()
         opt_f = float(getattr(self.vo_cfg, "optical_focal_scale", 1.0))
+        self._opt_f = opt_f
+        self._f_eff_px = float(self.intr.f_eff_px) * opt_f
         self._K = np.array(
             [
                 [self.intr.fx * opt_f, 0.0, self.intr.cx],
@@ -530,7 +532,7 @@ class AnchorRegistrationVIO:
         cur_px = cur_pts_ok[valid_ray]
 
         # Motion of vehicle relative to ground = anc_gnd - cur_gnd (since stationary feature has p_cur - p_anc = -d_drone)
-        tol_m = max(0.05, self.vo_cfg.ransac_reproj_thresh_px * (max(0.5, height_m) / self.intr.f_eff_px))
+        tol_m = max(0.05, self.vo_cfg.ransac_reproj_thresh_px * (max(0.5, height_m) / max(1.0, self._f_eff_px)))
         M, inl_mask = cv2.estimateAffinePartial2D(
             cur_gnd.reshape(-1, 1, 2).astype(np.float32),
             anc_gnd.reshape(-1, 1, 2).astype(np.float32),
@@ -568,8 +570,8 @@ class AnchorRegistrationVIO:
             d_ne = np.mean(d_vecs[tight], axis=0) if int(np.sum(tight)) >= 4 else med
             inl_px = cur_px[inl]
 
-        res_px = float(np.clip(mad_m * 1.4826 * (self.intr.f_eff_px / max(0.5, height_m)), 0.25, 3.0))
-        flow_px = float(np.hypot(d_ne[0], d_ne[1]) * (self.intr.f_eff_px / max(0.5, height_m)))
+        res_px = float(np.clip(mad_m * 1.4826 * (self._f_eff_px / max(0.5, height_m)), 0.25, 3.0))
+        flow_px = float(np.hypot(d_ne[0], d_ne[1]) * (self._f_eff_px / max(0.5, height_m)))
 
         # Compute spatial overlap relative to anchor frame
         surv_frac = float(n_inl) / max(1.0, float(len(self._anc_pts)))
@@ -720,10 +722,10 @@ class AnchorRegistrationVIO:
         anc_age_s = max(0.0, t_s - self._anc_t_s)
 
         # Local frame-to-frame registration noise goes to KF (never pollute velocity gain with handoff/age drift!)
-        ray_floor_m = (0.70 * max(0.5, h_val)) / max(1.0, self.intr.f_eff_px)
+        ray_floor_m = (0.70 * max(0.5, h_val)) / max(1.0, self._f_eff_px)
         sigma_pos_local = max(
             ray_floor_m,
-            (self._sigma_px * max(0.5, h_val)) / (max(1.0, self.intr.f_eff_px) * math.sqrt(max(2.0, float(n_inl) / 10.0))),
+            (self._sigma_px * max(0.5, h_val)) / (max(1.0, self._f_eff_px) * math.sqrt(max(2.0, float(n_inl) / 10.0))),
         )
         p_f, v_f, pos_std, vel_std, rejected = self._kalman.step(
             dt_s=dt_prev,
@@ -823,7 +825,7 @@ class AnchorRegistrationVIO:
         # Note: ArduPilot ODOMETRY ignores velocity_covariance and uses VISO_VEL_M_NSE (with quality only gating
         # VISO_QUAL_MIN), whereas VISION_SPEED_ESTIMATE passes velocity covariance directly. Kept here for
         # honest diagnostics, quality gating, and optional VISION_POSITION_SPEED output.
-        ray_vel_noise = (self._sigma_px * max(0.5, h_val)) / (max(1.0, self.intr.f_eff_px) * max(0.08, self._kalman.tau_s))
+        ray_vel_noise = (self._sigma_px * max(0.5, h_val)) / (max(1.0, self._f_eff_px) * max(0.08, self._kalman.tau_s))
         rot_corr_pen = 1.80 * max(0.0, float(self._rot_corr) - 0.25)
         tilt_rate_pen = 0.65 * max(0.0, gyro_mag - 0.18)
         sigma_v_w4 = float(

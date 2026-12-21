@@ -578,8 +578,15 @@ class FCTelemetryBuffer:
 
     def interpolate_gyro(self, t_s: float, max_gap_s: float = 0.25) -> Optional[np.ndarray]:
         """Return linearly interpolated FC body gyro [gx, gy, gz] rad/s at `t_s`."""
+        cutoff = float(t_s) - float(max_gap_s) - 0.15
         with self._lock:
-            gs = list(self._gyro_samples)
+            gs_rev: list[Tuple[float, np.ndarray]] = []
+            for tk, gk in reversed(self._gyro_samples):
+                gs_rev.append((tk, gk))
+                if tk < cutoff and len(gs_rev) >= 2:
+                    break
+            gs_rev.reverse()
+            gs = gs_rev
             lat_g = self._latest_gyro.copy()
             lat_gs = self._latest_gyro_s
         if not gs:

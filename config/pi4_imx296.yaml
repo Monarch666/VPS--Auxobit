@@ -61,7 +61,7 @@ height:
 
 mavlink:
   fc_model: "MicroAir 405v2"
-  ardupilot_version: "4.5.7"
+  ardupilot_version: "4.7.2"
   connection_string: "/dev/ttyACM0"   # USB-serial to MicroAir 405v2 (use "/dev/serial0" for PL011 GPIO UART)
   baudrate: 115200                    # USB CDC ignores baud; switch to 921600 when moving to GPIO UART
   uart_fc_port: "USB / SERIAL0 (or SERIAL2 TELEM2 if switched to GPIO UART)"

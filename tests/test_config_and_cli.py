@@ -22,7 +22,7 @@ def test_default_config_is_fail_safe_and_uart_without_rangefinder() -> None:
     assert cfg.mavlink.connection_string == "/dev/ttyACM0"
     assert cfg.mavlink.baudrate == 115200
     assert cfg.mavlink.fc_model == "MicroAir 405v2"
-    assert cfg.mavlink.ardupilot_version == "4.5.7"
+    assert cfg.mavlink.ardupilot_version == "4.7.2"
 
     # User-confirmed Skydroid H12 Switch A (Channel 7, 2-pos: 1100 GPS / 1900 VPS)
     assert cfg.mavlink.rc_protocol == "Skydroid_H12"

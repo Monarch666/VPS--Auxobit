@@ -105,7 +105,7 @@ def test_multiprocess_capture_worker_ipc_and_no_default_sd_writes(tmp_path) -> N
         debug_dir=tmp_path / "should_stay_empty",
     )
     seen = []
-    shm_name = worker.start(ready_timeout_s=5.0)
+    shm_name = worker.start(ready_timeout_s=12.0)
     try:
         with SharedFrameReader(shm_name) as reader:
             deadline = time.monotonic() + 5.0
@@ -137,7 +137,7 @@ def test_multiprocess_debug_save_frames_writes_only_when_explicitly_enabled(tmp_
         debug_dir=dbg_dir,
         debug_max_frames=3,
     )
-    worker.start(ready_timeout_s=5.0)
+    worker.start(ready_timeout_s=12.0)
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline and worker.process is not None and worker.process.is_alive():

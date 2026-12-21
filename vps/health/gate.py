@@ -81,6 +81,7 @@ class HealthGate:
         was_ready: bool,
         code: GateCode,
         reason: str,
+        still_sending: bool = False,
     ) -> Optional[str]:
         periodic_due = (now_s - self._last_alert_s) >= self.periodic_statustext_s
         changed = (now_s - self._last_alert_s >= self.alert_cooldown_s) and (
@@ -89,6 +90,10 @@ class HealthGate:
         if was_ready or changed or periodic_due:
             if code == GateCode.BENCH_ARMED_LOCKOUT:
                 alert = "VPS BENCH STOPPED: FC ARMED!"
+            elif still_sending:
+                compact = reason.replace(" < ", "<").replace(" > ", ">") if reason else code.name
+                candidate = f"VPS NOT READY ({compact})"
+                alert = candidate if len(candidate) <= 50 else f"VPS NOT READY:{compact[:35]}"
             else:
                 compact = reason.replace(" < ", "<").replace(" > ", ">") if reason else code.name
                 candidate = f"VPS OFF ({compact}) - USE GPS"
@@ -298,7 +303,7 @@ class HealthGate:
             self._was_ready = False
             alert: Optional[str] = None
             if was_ready or (tx_count or 0) >= 2:
-                alert = self._emit_blocked_alert(now_s, was_ready, GateCode.OPEN, tx_reason)
+                alert = self._emit_blocked_alert(now_s, was_ready, GateCode.OPEN, tx_reason, still_sending=True)
             return GateDecision(
                 allow_send=True,
                 vps_ready=False,

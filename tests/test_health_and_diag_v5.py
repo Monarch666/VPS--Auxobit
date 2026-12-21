@@ -281,7 +281,9 @@ def test_vps_gate_codes_txhz_ready_gating_and_rate_limited_statustext() -> None:
     wd3.record_fc_telemetry(20.20)
     d_drop = g3.evaluate(vo_ok, now_s=20.20, pi_snapshot=_clean_pi_snap(20.20), tx_hz=21.0, tx_count=9)
     assert d_drop.vps_ready is False
+    assert d_drop.allow_send is True
     assert "TX_LOW" in d_drop.reason
+    assert d_drop.statustext_alert is not None and "NOT READY" in d_drop.statustext_alert
 
 
 def test_sysid_adoption_stream_rates_and_bench_fake_height_armed_lockout(tmp_path) -> None:

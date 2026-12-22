@@ -208,6 +208,7 @@ class FCTelemetryBuffer:
         self._latest_att_s: float = -1.0
         self._latest_gyro = np.zeros(3, dtype=np.float64)
         self._latest_gyro_s: float = -1.0
+        self._last_dedicated_gyro_s: float = -1e9
         self._gyro_explicitly_missing: bool = False
         self._att_rx_times: Deque[float] = deque(maxlen=120)
         self._gyro_rx_times: Deque[float] = deque(maxlen=500)
@@ -289,20 +290,22 @@ class FCTelemetryBuffer:
             self._latest_att = np.array([float(roll), float(pitch), float(yaw)], dtype=np.float64)
             self._latest_att_s = tf
             self._record_rate_tick(self._att_rx_times, tf)
+            has_fresh_dedicated_gyro = (tf - self._last_dedicated_gyro_s) <= 0.25
             if gyro_rpy is not None:
                 arr = np.asarray(gyro_rpy, dtype=np.float64).reshape(3)
                 if np.all(np.isfinite(arr)):
-                    self._latest_gyro = arr
-                    self._latest_gyro_s = tf
-                    self._gyro_explicitly_missing = False
-                    self._record_rate_tick(self._gyro_rx_times, tf)
-                    if not self._gyro_samples or tf > self._gyro_samples[-1][0]:
-                        self._gyro_samples.append((tf, arr.copy()))
-                else:
+                    if not has_fresh_dedicated_gyro:
+                        self._latest_gyro = arr
+                        self._latest_gyro_s = tf
+                        self._gyro_explicitly_missing = False
+                        self._record_rate_tick(self._gyro_rx_times, tf)
+                        if not self._gyro_samples or tf > self._gyro_samples[-1][0]:
+                            self._gyro_samples.append((tf, arr.copy()))
+                elif not has_fresh_dedicated_gyro:
                     self._gyro_explicitly_missing = True
-            elif not gyro_present:
+            elif not gyro_present and not has_fresh_dedicated_gyro:
                 self._gyro_explicitly_missing = True
-            elif not self._gyro_explicitly_missing:
+            elif not self._gyro_explicitly_missing and not has_fresh_dedicated_gyro:
                 self._latest_gyro_s = tf
                 self._record_rate_tick(self._gyro_rx_times, tf)
 
@@ -375,6 +378,7 @@ class FCTelemetryBuffer:
                 tf = self._gyro_samples[-1][0] + 1e-5
             self._latest_gyro = arr
             self._latest_gyro_s = tf
+            self._last_dedicated_gyro_s = tf
             self._gyro_explicitly_missing = False
             self._record_rate_tick(self._gyro_rx_times, tf)
             self._gyro_samples.append((tf, arr.copy()))

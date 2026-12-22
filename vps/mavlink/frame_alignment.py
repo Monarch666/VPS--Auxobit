@@ -398,15 +398,16 @@ class EKFLocalAligner:
                     self._offset_ne = self._offset_ne + step_ne
                     step_m = float(np.linalg.norm(step_ne))
                     cum_m = float(np.linalg.norm(self._offset_ne - self._last_reset_ref_offset))
-                    if (t_s <= self._fast_until_s and (step_m > self.reset_step_thresh_m or cum_m > self.reset_step_thresh_m) and not self._fast_recovery_bumped) or (
-                        t_s > self._fast_until_s and step_m > self.reset_step_thresh_m
+                    in_fast = t_s <= self._fast_until_s
+                    if (in_fast and (step_m > self.reset_step_thresh_m or cum_m > self.reset_step_thresh_m) and not self._fast_recovery_bumped) or (
+                        not in_fast and step_m > self.reset_step_thresh_m
                     ):
                         self.bump_reset_counter()
                         reset_bumped = True
-                        if t_s <= self._fast_until_s:
+                        if in_fast:
                             self._fast_recovery_bumped = True
-                    else:
-                        # Advance reference silently during smooth EMA convergence / steady Set 1 tracking
+                    elif not in_fast:
+                        # Advance reference silently only during steady Set 1 tracking (preserve cumulative delta in fast recovery)
                         self._last_reset_ref_offset = self._offset_ne.copy()
                 self._offset_hist.append((t_s, float(self._offset_ne[0]), float(self._offset_ne[1])))
         elif src == 3:

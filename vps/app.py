@@ -158,7 +158,18 @@ class MinimalVPSApp:
         self._last_set2_warn_s: float = -1e9
         self._last_drift_warn_s: float = -1e9
         self._last_safe_ekf_pose: Optional[EKFLocalAlignmentResult] = None
+        self._last_safe_vel_body_mps: np.ndarray = np.zeros(3, dtype=np.float64)
+        self._last_safe_vel_t_s: float = -1e9
         self._last_ekf_align_res: Optional[EKFLocalAlignmentResult] = None
+
+    def _hold_vel_body(self, now_s: float) -> np.ndarray:
+        """Gently decay last valid BODY_FRD velocity during hold packets (avoids fake 0 m/s braking when VISO_QUAL_MIN=-1)."""
+        if self._last_safe_vel_t_s <= -1e8:
+            return np.zeros(3, dtype=np.float64)
+        dt_hold = max(0.0, float(now_s) - self._last_safe_vel_t_s)
+        if dt_hold > 10.0:
+            return np.zeros(3, dtype=np.float64)
+        return self._last_safe_vel_body_mps * math.exp(-dt_hold / 1.5)
 
     def _lifecycle_path(self) -> Path:
         return Path(self.cfg.pipeline.log_dir) / "vps_lifecycle.json"
@@ -572,13 +583,18 @@ class MinimalVPSApp:
             pos_growth_m=float(getattr(vo_res, "pos_growth_m", 0.0)) if vo_res is not None else 0.0,
         )
         if self.loop_closure is not None and y_plane is not None and att_eff is not None and vo_res is not None:
+            active_f_eff = (
+                float(self.anchor_vo._f_eff_px)
+                if (self.rollout.active_name == "new" and self.anchor_vo is not None)
+                else float(self.vo.intr.f_eff_px)
+            )
             lc_corr, lc_res = self.loop_closure.step(
                 y_plane=y_plane,
                 t_s=now_s,
                 pose_ne=ekf_res.pos_ned_m[:2],
                 yaw_rad=float(att_eff[2]),
                 height_m=max(0.5, float(vo_res.height_m)),
-                f_eff_px=float(self.vo.intr.f_eff_px),
+                f_eff_px=active_f_eff,
                 pos_std_m=float(ekf_res.pos_std_m),
                 offset_ne=ekf_res.offset_ne_m,
                 yaw_jump_active=bool(yaw_supp),
@@ -696,12 +712,12 @@ class MinimalVPSApp:
         if use_new_align:
             if decision.allow_send and att_eff is not None:
                 if yaw_supp or vo_res is None:
-                    # Zero-gap ODOMETRY continuity: hold last aligned pose with high uncertainty
+                    # Zero-gap ODOMETRY continuity: decay last safe BODY_FRD velocity so VISO_QUAL_MIN=-1 never slams 0 m/s
                     hold_pose = self._last_safe_ekf_pose if self._last_safe_ekf_pose is not None else ekf_res
                     sent_ok = self.bridge.send_odometry(
                         capture_mono_ns=capture_mono_ns,
                         aligned_pose=hold_pose,
-                        vel_body_mps=np.zeros(3, dtype=np.float64),
+                        vel_body_mps=self._hold_vel_body(now_s),
                         attitude_rpy_rad=att_eff,
                         confidence=0.05,
                         vel_std_mps=5.0,
@@ -724,6 +740,9 @@ class MinimalVPSApp:
                     )
                     if sent_ok and ekf_res.aligned:
                         self._last_safe_ekf_pose = ekf_res
+                        if np.all(np.isfinite(vo_res.vel_body_mps)):
+                            self._last_safe_vel_body_mps = np.asarray(vo_res.vel_body_mps, dtype=np.float64).copy()
+                            self._last_safe_vel_t_s = now_s
                 self._last_nav_send_ok = bool(sent_ok)
                 if sent_ok:
                     self.odom_sent_count += 1
@@ -739,11 +758,12 @@ class MinimalVPSApp:
                 and (h_fc is None or float(h_fc) >= self.cfg.height.min_height_m)
             ):
                 # Keep zero-gap ODOMETRY while airborne during transient low-inlier/warmup frames
+                # (decay last valid body velocity rather than injecting fake 0 m/s when VISO_QUAL_MIN=-1)
                 hold_pose = self._last_safe_ekf_pose if self._last_safe_ekf_pose is not None else ekf_res
                 sent_ok = self.bridge.send_odometry(
                     capture_mono_ns=capture_mono_ns,
                     aligned_pose=hold_pose,
-                    vel_body_mps=np.zeros(3, dtype=np.float64),
+                    vel_body_mps=self._hold_vel_body(now_s),
                     attitude_rpy_rad=att_eff,
                     confidence=0.05,
                     vel_std_mps=5.0,

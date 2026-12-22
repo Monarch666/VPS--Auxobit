@@ -484,5 +484,29 @@ def test_pilot_yaw_turn_matching_gyro_not_flagged_and_single_fast_recovery_bump(
     assert res.reset_counter == 1
 
 
+def test_fast_recovery_2m_accumulates_cum_delta_and_dedicated_gyro_not_mixed() -> None:
+    """A 2.0 m Set 3 -> Set 1 recovery (each EMA step < 0.50 m) must still bump reset_counter once via cum_m,
+    and active dedicated IMU gyro must not be mixed with ATTITUDE Euler rates (with stale fallback)."""
+    aligner = EKFLocalAligner(fast_tau_s=0.35, normal_tau_s=1.5, fast_window_s=2.5, reset_step_thresh_m=0.50)
+    for i in range(40):
+        aligner.align(now_s=10.0 + 0.033 * i, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(0.0, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=1)
+    aligner.align(now_s=11.4, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(0.0, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=3)
+    for i in range(90):
+        res = aligner.align(now_s=11.5 + 0.033 * i, vo_raw_pos_ned=np.zeros(3), height_m=15.0, ekf_local_ne=(2.0, 0.0), ekf_local_valid=True, vo_healthy=True, source_set=1)
+    assert res.reset_counter == 1
+
+    telem = FCTelemetryBuffer(HeightConfig())
+    telem.update_gyro(10.0, np.array([0.1, 0.0, 0.0]))
+    telem.update_attitude(10.02, 0.0, 0.0, 0.0, gyro_rpy=np.array([0.9, 0.0, 0.0]))
+    g_mid = telem.interpolate_gyro(10.02)
+    assert g_mid is not None and abs(float(g_mid[0]) - 0.1) < 1e-6
+    assert len(telem._gyro_samples) == 1
+    # Once dedicated gyro is stale (> 0.25 s), ATTITUDE gyro takes over seamlessly
+    telem.update_attitude(10.40, 0.0, 0.0, 0.0, gyro_rpy=np.array([0.3, 0.0, 0.0]))
+    g_fb = telem.interpolate_gyro(10.40)
+    assert g_fb is not None and abs(float(g_fb[0]) - 0.3) < 1e-6
+
+
+
 
 

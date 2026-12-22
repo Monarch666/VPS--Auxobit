@@ -708,9 +708,9 @@ class AnchorRegistrationVIO:
             )
 
         if self._pending_yaw_reanchor:
-            self._pending_yaw_reanchor = False
             pts_yaw = self._detect_features(y_plane)
             if pts_yaw is not None and len(pts_yaw) >= self.vo_cfg.min_inliers:
+                self._pending_yaw_reanchor = False
                 self._set_anchor(y_plane, pts_yaw, att, h_val, t_s, self._pos_ned[:2])
                 self._prev_raw_pos_ne = self._pos_ned[:2].copy()
 
@@ -807,6 +807,8 @@ class AnchorRegistrationVIO:
             if fresh_pts is not None and len(fresh_pts) >= self.vo_cfg.min_inliers:
                 anchor_handoff_ne = raw_pos_ne if (reg_ok and not rejected and raw_pos_ne is not None) else self._pos_ned[:2]
                 self._set_anchor(y_plane, fresh_pts, att, h_val, t_s, anchor_handoff_ne)
+                if not reg_ok or rejected:
+                    self._prev_raw_pos_ne = np.array(anchor_handoff_ne[:2], dtype=np.float64)
                 self._handoff_count += 1
                 kf_reset = True
 

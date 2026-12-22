@@ -810,6 +810,56 @@ def test_focal_and_optical_height_scale_and_hover_damped_lead() -> None:
     assert float(np.median(ang_errs)) < 16.0
 
 
+def test_yaw_reanchor_persists_across_blank_frame_and_hold_vel_decays() -> None:
+    """Queued yaw re-anchor must survive blank frames until texture returns, forced handoff resets
+    _prev_raw_pos_ne, and hold packets decay last valid body velocity instead of slamming 0 m/s."""
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    cfg.camera.proc_width = 320
+    cfg.camera.proc_height = 240
+    cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
+    cfg.vo.optical_focal_scale = 1.0
+    cfg.vo.optical_height_scale = 1.0
+    vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
+    world = _textured_world()
+    crop = world[400:640, 400:720]
+    blank = np.zeros((240, 320), dtype=np.uint8)
+
+    vo.process_frame(crop, 1.0, 15.0, np.zeros(3))
+    t_anc_before = vo._anc_t_s
+    vo.notify_yaw_jump()
+    # Blank frame must keep _pending_yaw_reanchor queued
+    vo.process_frame(blank, 1.05, 15.0, np.array([0.0, 0.0, math.radians(20.0)]))
+    assert vo._pending_yaw_reanchor is True
+    assert vo._anc_t_s == t_anc_before
+    # Textured frame executes the queued re-anchor cleanly
+    vo.process_frame(crop, 1.10, 15.0, np.array([0.0, 0.0, math.radians(20.0)]))
+    assert vo._pending_yaw_reanchor is False
+    assert vo._anc_t_s > t_anc_before
+
+    # Forced handoff on failed registration (reg_ok=False) with fresh features resets _prev_raw_pos_ne
+    vo._prev_raw_pos_ne = np.array([9.0, -9.0], dtype=np.float64)
+    vo._kalman.consec_rejections = 4
+    shifted_crop = world[0:240, 0:320]
+    vo.process_frame(shifted_crop, 1.15, 15.0, np.array([0.0, 0.0, math.radians(20.0)]))
+    assert vo._prev_raw_pos_ne is not None
+    assert np.linalg.norm(vo._prev_raw_pos_ne - vo._pos_ned[:2]) < 1e-6
+
+    # MinimalVPSApp hold velocity decays smoothly instead of slamming zero
+    cfg.safety.log_only = False
+    cfg.safety.enable_fc_send = True
+    cfg.stream.enabled = False
+    app = MinimalVPSApp(cfg, use_multiprocess_capture=False)
+    app._last_safe_vel_body_mps = np.array([2.0, -1.0, 0.0], dtype=np.float64)
+    app._last_safe_vel_t_s = 10.0
+    v_short = app._hold_vel_body(10.15)
+    v_long = app._hold_vel_body(13.0)
+    assert 1.7 < float(v_short[0]) < 2.0
+    assert -1.0 < float(v_short[1]) < -0.8
+    assert float(np.linalg.norm(v_long)) < 0.4
+    assert np.allclose(app._hold_vel_body(25.0), 0.0)
+
+
+
 
 
 

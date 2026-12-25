@@ -226,6 +226,13 @@ class FCTelemetryBuffer:
         self._last_src_disagree_s: float = -1e9
         self._gyro_samples: Deque[Tuple[float, np.ndarray]] = deque(maxlen=2400)
         self._gyro_latencies_ms: Deque[float] = deque(maxlen=200)
+        self._mag_gnd_samples: Deque[float] = deque(maxlen=120)
+        self._mag_gnd_norm: Optional[float] = None
+        self._mag_air_ema: Optional[float] = None
+        self._mag_interf_pct: float = 0.0
+        self._mag_interf_since_s: float = -1e9
+        self._mag_interf_active: bool = False
+        self._mag_last_seen_s: float = -1e9
         self._latest_local_h_m: Optional[float] = None
         self._latest_local_h_s: float = -1.0
         self._latest_gpi_h_m: Optional[float] = None
@@ -385,6 +392,54 @@ class FCTelemetryBuffer:
             if latency_ms is not None and math.isfinite(float(latency_ms)) and float(latency_ms) >= 0.0:
                 self._gyro_latencies_ms.append(float(latency_ms))
 
+    def update_mag(self, t_s: float, xmag: float, ymag: float, zmag: float) -> None:
+        """Passively monitor magnetic field norm shift (ground vs armed hover) to flag CompassMot need."""
+        if not (math.isfinite(xmag) and math.isfinite(ymag) and math.isfinite(zmag)):
+            return
+        norm = math.sqrt(float(xmag) * float(xmag) + float(ymag) * float(ymag) + float(zmag) * float(zmag))
+        if norm < 50.0 or norm > 2000.0:
+            return
+        with self._lock:
+            tf = float(t_s)
+            self._mag_last_seen_s = tf
+            armed = bool(self._fc_status.get("is_armed", False))
+            if not armed:
+                self._mag_gnd_samples.append(norm)
+                if len(self._mag_gnd_samples) >= 10:
+                    self._mag_gnd_norm = float(np.median(list(self._mag_gnd_samples)))
+                self._mag_air_ema = norm
+                self._mag_interf_pct = 0.0
+                self._mag_interf_since_s = -1e9
+                self._mag_interf_active = False
+                return
+            if self._mag_gnd_norm is None or self._mag_gnd_norm < 50.0:
+                return
+            if self._mag_air_ema is None:
+                self._mag_air_ema = norm
+            else:
+                self._mag_air_ema = 0.85 * self._mag_air_ema + 0.15 * norm
+            pct = 100.0 * (self._mag_air_ema - self._mag_gnd_norm) / self._mag_gnd_norm
+            self._mag_interf_pct = float(pct)
+            if abs(pct) >= 8.0:
+                if self._mag_interf_since_s < 0.0:
+                    self._mag_interf_since_s = tf
+                elif (tf - self._mag_interf_since_s) >= 1.0:
+                    self._mag_interf_active = True
+            elif abs(pct) < 5.0:
+                self._mag_interf_since_s = -1e9
+                self._mag_interf_active = False
+
+    def get_mag_status(self, now_s: float, max_age_s: float = 2.0) -> Dict[str, Any]:
+        with self._lock:
+            has_mag = self._mag_last_seen_s >= 0.0 and (float(now_s) - self._mag_last_seen_s) <= max_age_s
+            return {
+                "has_mag": has_mag,
+                "gnd_norm": float(self._mag_gnd_norm) if self._mag_gnd_norm is not None else 0.0,
+                "cur_norm": float(self._mag_air_ema) if self._mag_air_ema is not None else 0.0,
+                "pct_change": float(self._mag_interf_pct) if has_mag else 0.0,
+                "interf_active": bool(has_mag and self._mag_interf_active),
+            }
+
     def _maybe_infer_fc_origin_locked(self) -> None:
         """Compute static EKF Origin from paired GLOBAL_POSITION_INT - LOCAL_POSITION_NED."""
         if self._fc_origin_explicit or self._fc_origin is not None:
@@ -521,10 +576,15 @@ class FCTelemetryBuffer:
                 if src_n in (1, 2, 3):
                     self._st_source_set = src_n
                     self._st_source_s = ts
-            if "emergency yaw reset" in msg.lower():
+            low_msg = msg.lower()
+            if "emergency yaw reset" in low_msg:
                 self._yaw_jump_count += 1
                 self._yaw_suppress_until_s = max(self._yaw_suppress_until_s, ts + 1.5)
                 self._yaw_jump_reason = "EMERGENCY_YAW_RESET"
+            elif "ground mag anomaly" in low_msg:
+                self._yaw_jump_count += 1
+                self._yaw_suppress_until_s = max(self._yaw_suppress_until_s, ts + 1.5)
+                self._yaw_jump_reason = "MAG_ANOMALY"
 
     def _select_height_locked(self, now_s: float) -> Optional[float]:
         max_age = self._height_cfg.max_height_age_s
@@ -1185,6 +1245,13 @@ class MAVLink2Bridge:
                     np.array([float(msg.xgyro), float(msg.ygyro), float(msg.zgyro)], dtype=np.float64) * 1e-3,
                     latency_ms=lat_ms,
                 )
+                if mtype in ("RAW_IMU", "SCALED_IMU") and all(hasattr(msg, fld) for fld in ("xmag", "ymag", "zmag")):
+                    self.telemetry.update_mag(
+                        t_imu_s,
+                        float(msg.xmag),
+                        float(msg.ymag),
+                        float(msg.zmag),
+                    )
         elif mtype == "LOCAL_POSITION_NED":
             self.telemetry.update_local_position_ned(
                 t_s,

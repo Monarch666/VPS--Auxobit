@@ -507,6 +507,121 @@ def test_fast_recovery_2m_accumulates_cum_delta_and_dedicated_gyro_not_mixed() -
     assert g_fb is not None and abs(float(g_fb[0]) - 0.3) < 1e-6
 
 
+def test_ekf_aligner_robust_span_and_hysteresis() -> None:
+    """Single GPS outlier must not trip OFF_SHIFT (p95-p05), and aligned state uses 1.4x exit hysteresis."""
+    aligner = EKFLocalAligner(ready_max_delta_m=0.50, ready_window_s=2.0)
+    # Warm up aligned at 0.0
+    for i in range(40):
+        res = aligner.align(
+            now_s=10.0 + 0.05 * i,
+            vo_raw_pos_ned=np.zeros(3),
+            height_m=15.0,
+            ekf_local_ne=(0.0, 0.0),
+            ekf_local_valid=True,
+            vo_healthy=True,
+            source_set=1,
+        )
+    assert res.aligned is True and res.reason == "ALIGNED"
+
+    # Inject a single outlier spike into offset history -> p95-p05 ignores it
+    aligner._offset_hist.append((12.0, 0.90, 0.0))
+    res_spk = aligner.align(
+        now_s=12.05,
+        vo_raw_pos_ned=np.zeros(3),
+        height_m=15.0,
+        ekf_local_ne=(0.0, 0.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=1,
+    )
+    assert res_spk.aligned is True
+
+    # Build a steady 0.60 m spread (between 0.50 enter and 0.70 exit): must STAY aligned via hysteresis
+    aligner._offset_hist.clear()
+    for i in range(20):
+        val = 0.0 if i < 10 else 0.60
+        aligner._offset_hist.append((12.1 + 0.05 * i, val, 0.0))
+    res_mid = aligner.align(
+        now_s=13.10,
+        vo_raw_pos_ned=np.zeros(3),
+        height_m=15.0,
+        ekf_local_ne=(0.30, 0.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=1,
+    )
+    assert res_mid.aligned is True
+
+    # Exceed 0.70 m exit threshold -> must drop out with >0.70m reason
+    aligner._offset_hist.clear()
+    for i in range(20):
+        val = 0.0 if i < 10 else 0.85
+        aligner._offset_hist.append((13.2 + 0.05 * i, val, 0.0))
+    res_out = aligner.align(
+        now_s=14.20,
+        vo_raw_pos_ned=np.zeros(3),
+        height_m=15.0,
+        ekf_local_ne=(0.40, 0.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=1,
+    )
+    assert res_out.aligned is False and ">0.70m" in res_out.reason
+
+    # Rounding-tie case (0.703 > 0.70) must print 3 decimals so it never looks like 0.70>0.70m
+    aligner.align(
+        now_s=14.30,
+        vo_raw_pos_ned=np.zeros(3),
+        height_m=15.0,
+        ekf_local_ne=(0.0, 0.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=1,
+    )
+    aligner._was_aligned_set1 = True
+    aligner._offset_hist.clear()
+    for i in range(20):
+        val = 0.0 if i < 10 else 0.703
+        aligner._offset_hist.append((14.4 + 0.05 * i, val, 0.0))
+    res_tie = aligner.align(
+        now_s=15.40,
+        vo_raw_pos_ned=np.zeros(3),
+        height_m=15.0,
+        ekf_local_ne=(0.35, 0.0),
+        ekf_local_valid=True,
+        vo_healthy=True,
+        source_set=1,
+    )
+    assert res_tie.aligned is False and "0.703>0.70m" in res_tie.reason
 
 
+def test_mag_interference_monitor_and_ground_mag_anomaly() -> None:
+    """Detect sustained armed mag norm drop (CompassMot warning) and catch EKF3 ground mag anomaly."""
+    telem = FCTelemetryBuffer(HeightConfig())
+    # Disarmed ground baseline around 500 mGa
+    telem.update_heartbeat(1.0, is_armed=False, custom_mode=2)
+    for i in range(15):
+        telem.update_mag(1.0 + 0.05 * i, 300.0, 0.0, 400.0)
+    st_gnd = telem.get_mag_status(1.8)
+    assert st_gnd["has_mag"] is True
+    assert abs(st_gnd["gnd_norm"] - 500.0) < 1e-3
+    assert st_gnd["interf_active"] is False
+
+    # Armed hover with ~-16% magnetic drop (matching 2026-12-25_15-40-46.bin)
+    telem.update_heartbeat(2.0, is_armed=True, custom_mode=5)
+    for i in range(40):
+        telem.update_mag(2.0 + 0.05 * i, 252.0, 0.0, 336.0)  # norm = 420 (-16%)
+    st_air = telem.get_mag_status(4.0)
+    assert st_air["interf_active"] is True
+    assert st_air["pct_change"] < -12.0
+
+    # Recovery back near baseline (<5%) clears warning
+    for i in range(50):
+        telem.update_mag(4.05 + 0.05 * i, 297.0, 0.0, 396.0)  # norm = 495 (-1%)
+    assert telem.get_mag_status(6.5)["interf_active"] is False
+
+    # ArduPilot 'ground mag anomaly' STATUSTEXT triggers yaw-jump suppression immediately
+    telem.update_statustext("EKF3 IMU0 MAG0 ground mag anomaly, yaw re-aligned", t_s=7.0)
+    supp, yj_cnt, reason = telem.get_yaw_jump_status(7.1)
+    assert yj_cnt >= 1 and supp is True and reason == "MAG_ANOMALY"
 

@@ -157,6 +157,7 @@ class MinimalVPSApp:
         self._last_src_disagree_log_s: float = -1e9
         self._last_set2_warn_s: float = -1e9
         self._last_drift_warn_s: float = -1e9
+        self._last_mag_warn_s: float = -1e9
         self._last_safe_ekf_pose: Optional[EKFLocalAlignmentResult] = None
         self._last_safe_vel_body_mps: np.ndarray = np.zeros(3, dtype=np.float64)
         self._last_safe_vel_t_s: float = -1e9
@@ -471,6 +472,21 @@ class MinimalVPSApp:
             if self.bridge.is_connected and not self.cfg.safety.log_only:
                 self.bridge.send_statustext("VPS: YAW JUMP! HOLD/GPS", severity=mavutil.mavlink.MAV_SEVERITY_WARNING)
 
+        mag_st = self.bridge.telemetry.get_mag_status(now_s)
+        if mag_st["interf_active"] and bool(fc_status.get("is_armed", False)) and (now_s - self._last_mag_warn_s) >= 15.0:
+            self._last_mag_warn_s = now_s
+            logger.warning(
+                "Compass magnetic interference detected (%+.1f%% vs ground %.0f -> %.0f mGa); set COMPASS_MOTCT=2 and run CompassMot",
+                float(mag_st["pct_change"]),
+                float(mag_st["gnd_norm"]),
+                float(mag_st["cur_norm"]),
+            )
+            if self.bridge.is_connected and not self.cfg.safety.log_only:
+                self.bridge.send_statustext(
+                    f"VPS: MAG INTERF {float(mag_st['pct_change']):+.0f}% DO COMPASSMOT"[:50],
+                    severity=mavutil.mavlink.MAV_SEVERITY_WARNING,
+                )
+
         gyro_hz_val = float(stream_st.get("gyro_hz", 0.0))
         if gyro_hz_val > 1.0 and gyro_hz_val < 180.0 and not self._low_gyro_warned:
             self._low_gyro_warned = True
@@ -592,7 +608,7 @@ class MinimalVPSApp:
                 y_plane=y_plane,
                 t_s=now_s,
                 pose_ne=ekf_res.pos_ned_m[:2],
-                yaw_rad=float(att_eff[2]),
+                yaw_rad=float(att_eff[2]) + math.radians(float(self.cfg.camera.yaw_mount_offset_deg)),
                 height_m=max(0.5, float(vo_res.height_m)),
                 f_eff_px=active_f_eff,
                 pos_std_m=float(ekf_res.pos_std_m),
@@ -967,6 +983,8 @@ class MinimalVPSApp:
                     "ekf_align_reason": str(ekf_res.reason),
                     "ekf_drift_m": round(float(ekf_res.vps_drift_m), 2),
                     "yaw_jumps": int(yaw_jumps),
+                    "mag_pct_change": round(float(mag_st["pct_change"]), 1),
+                    "mag_interf_active": bool(mag_st["interf_active"]),
                     "temp_c": round(temp_hud, 1),
                     "throttled_hex": thr_hex,
                     "throttled_active": thr_act,

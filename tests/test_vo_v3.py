@@ -78,6 +78,7 @@ def test_vo_metric_translation_accuracy_including_yawed_flight() -> None:
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
+    cfg.camera.yaw_mount_offset_deg = 0.0
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
     cfg.vo.optical_focal_scale = 1.0
     cfg.vo.optical_height_scale = 1.0
@@ -151,6 +152,7 @@ def test_vo_tilt_derotation_cancels_pure_rotation_flow() -> None:
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
+    cfg.camera.yaw_mount_offset_deg = 0.0
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
     cfg.vo.optical_focal_scale = 1.0
     cfg.vo.optical_height_scale = 1.0
@@ -209,6 +211,7 @@ def test_vo_replay_on_latest_archived_flight_log() -> None:
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
+    cfg.camera.yaw_mount_offset_deg = 0.0  # Archived Dec 04 airframe mounted at 0 deg
     vo = VisualOdometryEngine(camera_cfg=cfg.camera, vo_cfg=cfg.vo, height_cfg=cfg.height)
 
     rows = list(csv.DictReader(open(csv_path, encoding="utf-8")))
@@ -279,6 +282,7 @@ def test_vo_full_loop_4th_test_under_five_percent_error() -> None:
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 480
     cfg.camera.proc_height = 360
+    cfg.camera.yaw_mount_offset_deg = 0.0  # Archived Dec 04 airframe mounted at 0 deg
     vo = VisualOdometryEngine(camera_cfg=cfg.camera, vo_cfg=cfg.vo, height_cfg=cfg.height)
 
     rows = list(csv.DictReader(open(csv_path, encoding="utf-8")))

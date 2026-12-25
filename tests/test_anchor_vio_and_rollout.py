@@ -75,6 +75,7 @@ def test_anchor_vio_35m_hover_and_moving_scale_and_outlier_rejection() -> None:
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
+    cfg.camera.yaw_mount_offset_deg = 0.0
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
     cfg.vo.optical_focal_scale = 1.0
     cfg.vo.optical_height_scale = 1.0
@@ -324,6 +325,7 @@ def test_dynamic_lag_rotcorr_descent_handoff_and_zero_gap_odom(tmp_path) -> None
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
+    cfg.camera.yaw_mount_offset_deg = 0.0
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
     cfg.vo.optical_focal_scale = 1.0
     cfg.vo.optical_height_scale = 1.0
@@ -440,6 +442,7 @@ def test_tilt_oscillation_zero_fallback_circle_lag_and_dynamic_vel_cov() -> None
     cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
     cfg.camera.proc_width = 320
     cfg.camera.proc_height = 240
+    cfg.camera.yaw_mount_offset_deg = 0.0
     cfg.camera.dist_coeffs = [0.0, 0.0, 0.0, 0.0, 0.0]
     cfg.vo.optical_focal_scale = 1.0
     cfg.vo.optical_height_scale = 1.0

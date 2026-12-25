@@ -261,6 +261,7 @@ class EKFLocalAligner:
         self._initialized = False
         self._frozen = False
         self._was_aligned_at_freeze = False
+        self._was_aligned_set1 = False
         self._reset_counter = 0
         self._last_reset_ref_offset = np.zeros(2, dtype=np.float64)
         self._last_t_s: float = -1e9
@@ -432,7 +433,12 @@ class EKFLocalAligner:
         while self._offset_hist and (t_s - self._offset_hist[0][0]) > self.ready_window_s:
             self._offset_hist.popleft()
 
-        if len(self._offset_hist) >= 2:
+        if len(self._offset_hist) >= 10:
+            arr_h = np.asarray(self._offset_hist, dtype=np.float64)[:, 1:3]
+            span_n = float(np.percentile(arr_h[:, 0], 95) - np.percentile(arr_h[:, 0], 5))
+            span_e = float(np.percentile(arr_h[:, 1], 95) - np.percentile(arr_h[:, 1], 5))
+            span_2s = float(math.hypot(span_n, span_e))
+        elif len(self._offset_hist) >= 2:
             arr_h = np.asarray(self._offset_hist, dtype=np.float64)[:, 1:3]
             span_n = float(np.ptp(arr_h[:, 0]))
             span_e = float(np.ptp(arr_h[:, 1]))
@@ -440,31 +446,42 @@ class EKFLocalAligner:
         else:
             span_2s = 99.0 if not self._initialized else 0.0
 
-        # Alignment validity & reason string
+        # Alignment validity & reason string (with hysteresis in Set 1 so GPS noise never flickers READY)
+        exit_max_delta_m = self.ready_max_delta_m * 1.40
         if src in (0, 2):
             aligned = False
+            self._was_aligned_set1 = False
             reason = f"SRC_UNSAFE({src})"
         elif not self._initialized:
             aligned = False
+            self._was_aligned_set1 = False
             reason = "OFF_UNINIT"
         elif yaw_jump_active:
             aligned = False
+            self._was_aligned_set1 = False
             reason = "YAW_JUMP_SUPPRESS"
         elif src == 1:
             if not ekf_ok:
                 aligned = False
+                self._was_aligned_set1 = False
                 reason = "FC_POS_INVALID"
             elif not vo_healthy:
                 aligned = False
+                self._was_aligned_set1 = False
                 reason = "VO_UNHEALTHY"
             elif len(self._offset_hist) < 3 or (self._offset_hist[-1][0] - self._offset_hist[0][0]) < min(0.8, 0.4 * self.ready_window_s):
                 aligned = False
+                self._was_aligned_set1 = False
                 reason = f"WARMING({len(self._offset_hist)})"
-            elif span_2s > self.ready_max_delta_m:
+            elif span_2s > (exit_max_delta_m if self._was_aligned_set1 else self.ready_max_delta_m):
+                lim = exit_max_delta_m if self._was_aligned_set1 else self.ready_max_delta_m
                 aligned = False
-                reason = f"OFF_SHIFT={span_2s:.2f}>{self.ready_max_delta_m:.2f}m"
+                self._was_aligned_set1 = False
+                span_txt = f"{span_2s:.3f}" if f"{span_2s:.2f}" == f"{lim:.2f}" else f"{span_2s:.2f}"
+                reason = f"OFF_SHIFT={span_txt}>{lim:.2f}m"
             else:
                 aligned = True
+                self._was_aligned_set1 = True
                 reason = "ALIGNED"
             self._was_aligned_at_freeze = aligned
         else:

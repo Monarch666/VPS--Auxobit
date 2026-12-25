@@ -342,3 +342,52 @@ def test_rollout_chatter_hysteresis_and_lc_set3_only_gate() -> None:
     finally:
         runner.stop()
 
+
+def test_loop_closure_uncompensated_compass_drift_rotation_fix() -> None:
+    """When FC compass drifts +30 deg between KF and revisit, fitted affine R must keep translation accurate."""
+    world = _rich_world()
+    f_eff = 240.0
+    lc = LoopClosureEngine(
+        max_keyframes=20,
+        max_orb_features=300,
+        kf_min_dist_m=3.0,
+        kf_min_dt_s=2.0,
+        min_time_gap_s=10.0,
+        min_path_gap_m=10.0,
+        height_tol_frac=0.35,
+        min_inliers=25,
+        min_inlier_ratio=0.45,
+        consistency_radius_m=1.2,
+    )
+    # Seed KF at (0, 0) with true yaw 0 deg and move away > 10 m
+    for ts, n_m, e_m in [(1.0, 0.0, 0.0), (4.0, 6.0, 0.0), (7.0, 12.0, 0.0)]:
+        img = _sample_downward_view(world, n_m, e_m, 0.0, 15.0, f_eff)
+        lc.process_frame(img, ts, np.array([n_m, e_m]), 0.0, 15.0, f_eff, 0.5, np.zeros(2), drift_sigma_m=4.0)
+
+    # Revisit true pose (1.8, -1.2) while estimated pose drifted to (3.5, -2.5) AND FC compass bent by +30 deg!
+    true_ne = np.array([1.8, -1.2])
+    est_drifted = np.array([3.5, -2.5])
+    true_yaw = 0.0
+    reported_yaw_drifted = math.radians(30.0)
+    ret_img = _sample_downward_view(world, float(true_ne[0]), float(true_ne[1]), true_yaw, 15.0, f_eff)
+
+    accepted_res = None
+    for k in range(3):
+        r = lc.process_frame(
+            ret_img,
+            20.0 + 0.5 * k,
+            est_drifted,
+            reported_yaw_drifted,
+            15.0,
+            f_eff,
+            1.5,
+            np.zeros(2),
+            drift_sigma_m=4.0,
+        )
+        if r.accepted:
+            accepted_res = r
+    assert accepted_res is not None
+    err_after = float(np.linalg.norm((est_drifted + accepted_res.correction_ne) - true_ne))
+    assert err_after < 0.8
+
+

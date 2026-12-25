@@ -13,7 +13,9 @@ camera:
   roi_height: 0
   hfov_deg: 81.6
   vfov_deg: 66.0
-  yaw_mount_offset_deg: 0.0
+  # New drone (2026-12-25_13-58-06.bin) has IMX296 mounted 180 deg reversed (corr -0.672 -> +0.672);
+  # set back to 0.0 if physically rotated 180 deg later.
+  yaw_mount_offset_deg: 180.0
 
 vo:
   max_features: 200
@@ -88,7 +90,9 @@ mavlink:
   align_normal_tau_s: 1.5
   align_fast_window_s: 2.5
   align_reset_step_m: 0.50
-  align_ready_max_delta_m: 0.30
+  # Raised 0.30 -> 0.50 m after 2026-12-25_14-40-21.bin (2s span p50=0.20m, p90=0.44m, Scale=1.009, corr=+0.966);
+  # paired with p95-p05 robust span & 1.4x exit hysteresis in EKFLocalAligner.
+  align_ready_max_delta_m: 0.50
   drift_floor_m: 0.45
   drift_growth_pct: 0.03
   drift_warn_m: 3.0

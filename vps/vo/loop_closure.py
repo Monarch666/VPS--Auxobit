@@ -422,9 +422,11 @@ class LoopClosureEngine:
                 best_reason = f"LOW_RAT({inlier_rat:.2f}<{self.min_inlier_ratio:.2f})"
                 continue
 
-            # Compute measured drone displacement relative to KF center:
+            # Compute measured drone displacement relative to KF center using fitted affine rotation
+            # so slow FC yaw/compass drift between keyframes does not bias translation:
             # Ground feature stationary -> p_kf_m = R * p_cur_m + d_drone_rel_kf
-            d_rel = np.mean(kf_m[inl] - cur_m[inl], axis=0).astype(np.float64)
+            r_aff = M_aff[:, :2].astype(np.float64)
+            d_rel = np.mean(kf_m[inl].astype(np.float64) - (cur_m[inl].astype(np.float64) @ r_aff.T), axis=0)
             measured_pose_ne = kf.pose_ne + d_rel
             corr_raw = measured_pose_ne - pose_2
             corr_norm = float(np.linalg.norm(corr_raw))

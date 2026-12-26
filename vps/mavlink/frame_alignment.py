@@ -421,7 +421,7 @@ class EKFLocalAligner:
                 new_ema = self._drift_ema_ne + ema_alpha * (raw_ne - self._drift_ema_ne)
                 step_m = float(np.linalg.norm(new_ema - self._drift_ema_ne))
                 self._drift_ema_ne = new_ema
-                max_phys_m = max(0.25, 15.0 * max(0.01, dt))
+                max_phys_m = max(0.25, 25.0 * max(0.01, dt))
                 if step_m >= 0.008:
                     self._vps_drift_m += min(step_m, max_phys_m)
             self._prev_raw_ne = raw_ne.copy()

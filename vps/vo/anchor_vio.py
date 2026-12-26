@@ -26,7 +26,7 @@ class _PositionOnlyKalman2D:
     def __init__(
         self,
         tau_s: float = 0.32,
-        max_speed_mps: float = 15.0,
+        max_speed_mps: float = 25.0,
         max_accel_mps2: float = 12.0,
     ) -> None:
         self.tau_s = float(np.clip(tau_s, 0.15, 1.25))
@@ -172,7 +172,7 @@ class _PositionOnlyKalman2D:
                 1.0,
             )
         )
-        slew_rate = 3.4 + hi_dyn_blend * (min(10.0, self.max_accel_mps2) - 3.4)
+        slew_rate = 3.4 + hi_dyn_blend * (self.max_accel_mps2 - 3.4)
         max_dv = slew_rate * max(0.015, dt)
         if dv_norm > max_dv and dv_norm > 1e-9:
             v_out = self._v_out_prev + dv * (max_dv / dv_norm)
@@ -239,7 +239,7 @@ class AnchorRegistrationVIO:
         # Filter + history
         self._kalman = _PositionOnlyKalman2D(
             tau_s=float(getattr(self.vo_cfg, "anchor_vel_kalman_tau_s", 0.25)),
-            max_speed_mps=float(getattr(self.vo_cfg, "anchor_max_speed_mps", 15.0)),
+            max_speed_mps=float(getattr(self.vo_cfg, "anchor_max_speed_mps", 25.0)),
             max_accel_mps2=float(getattr(self.vo_cfg, "anchor_max_accel_mps2", 12.0)),
         )
         self._prev_t_s: float = 0.0
@@ -288,6 +288,20 @@ class AnchorRegistrationVIO:
         """Queue clean keyframe re-anchoring after an FC yaw jump without resetting pose."""
         self._pending_yaw_reanchor = True
 
+    def _build_feature_mask(self, h_img: int, w_img: int) -> Optional[np.ndarray]:
+        """Build static uint8 exclusion mask (0 = ignored, 255 = active) for top-left drone leg."""
+        wf = float(getattr(self.vo_cfg, "mask_tl_w_frac", 0.0))
+        hf = float(getattr(self.vo_cfg, "mask_tl_h_frac", 0.0))
+        if wf <= 0.0 or hf <= 0.0:
+            return None
+        mw = int(round(w_img * wf))
+        mh = int(round(h_img * hf))
+        if mw <= 0 or mh <= 0:
+            return None
+        mask = np.full((h_img, w_img), 255, dtype=np.uint8)
+        mask[:mh, :mw] = 0
+        return mask
+
     def _detect_features(self, gray: np.ndarray) -> Optional[np.ndarray]:
         """Detect evenly distributed Shi-Tomasi corners across spatial grid buckets."""
         max_corners = int(self.vo_cfg.max_features)
@@ -297,12 +311,14 @@ class AnchorRegistrationVIO:
         rows = max(1, int(getattr(self.vo_cfg, "anchor_grid_rows", 3)))
 
         h_img, w_img = gray.shape[:2]
+        feat_mask = self._build_feature_mask(h_img, w_img)
         if (cols * rows <= 1) or w_img < 64 or h_img < 64:
             return cv2.goodFeaturesToTrack(
                 gray,
                 maxCorners=max_corners,
                 qualityLevel=q_level,
                 minDistance=min_dist,
+                mask=feat_mask,
             )
 
         margin = 4
@@ -321,11 +337,15 @@ class AnchorRegistrationVIO:
                 if x1 - x0 < 12:
                     continue
                 tile = gray[y0:y1, x0:x1]
+                tile_mask = feat_mask[y0:y1, x0:x1] if feat_mask is not None else None
+                if tile_mask is not None and not np.any(tile_mask):
+                    continue
                 pts_cell = cv2.goodFeaturesToTrack(
                     tile,
                     maxCorners=per_cell,
                     qualityLevel=q_level,
                     minDistance=min_dist,
+                    mask=tile_mask,
                 )
                 if pts_cell is not None and len(pts_cell) > 0:
                     xy = pts_cell.reshape(-1, 2)
@@ -336,6 +356,8 @@ class AnchorRegistrationVIO:
 
         def _try_add(px: float, py: float) -> bool:
             if not (4.0 <= px <= w_img - 5.0 and 4.0 <= py <= h_img - 5.0):
+                return False
+            if feat_mask is not None and feat_mask[int(round(py)), int(round(px))] == 0:
                 return False
             for sx, sy in selected:
                 dx = px - sx
@@ -365,6 +387,7 @@ class AnchorRegistrationVIO:
                 maxCorners=max_corners,
                 qualityLevel=q_level,
                 minDistance=min_dist,
+                mask=feat_mask,
             )
             if pts_global is not None and len(pts_global) > 0:
                 for p in pts_global.reshape(-1, 2):
@@ -532,7 +555,10 @@ class AnchorRegistrationVIO:
         cur_px = cur_pts_ok[valid_ray]
 
         # Motion of vehicle relative to ground = anc_gnd - cur_gnd (since stationary feature has p_cur - p_anc = -d_drone)
-        tol_m = max(0.05, self.vo_cfg.ransac_reproj_thresh_px * (max(0.5, height_m) / max(1.0, self._f_eff_px)))
+        # Slightly widen RANSAC tolerance under aggressive tilt (>10 deg) / vibration (up to 1.5x at >=30 deg)
+        tilt_deg = math.degrees(math.hypot(float(att_rpy[0]), float(att_rpy[1])))
+        tilt_mul = 1.0 + 0.50 * float(np.clip((tilt_deg - 10.0) / 20.0, 0.0, 1.0))
+        tol_m = max(0.05, self.vo_cfg.ransac_reproj_thresh_px * tilt_mul * (max(0.5, height_m) / max(1.0, self._f_eff_px)))
         M, inl_mask = cv2.estimateAffinePartial2D(
             cur_gnd.reshape(-1, 1, 2).astype(np.float32),
             anc_gnd.reshape(-1, 1, 2).astype(np.float32),
@@ -727,12 +753,23 @@ class AnchorRegistrationVIO:
             ray_floor_m,
             (self._sigma_px * max(0.5, h_val)) / (max(1.0, self._f_eff_px) * math.sqrt(max(2.0, float(n_inl) / 10.0))),
         )
+        # Speed-adaptive per-frame step cap: stays strictly at 0.19 m in hover/slow flight
+        # (rejects pixel glitches <= 5.7 m/s), while scaling smoothly up to max_speed_mps (25 m/s)
+        # so fast 40-70 km/h runs never choke the Kalman filter (fixes 2026-12-26_12-02-29.bin).
+        prev_spd_est = float(np.linalg.norm(self._kalman.v))
+        max_step_adapt_m = max(
+            0.19,
+            min(
+                self._kalman.max_speed_mps * max(dt_prev, 0.033) + 0.08,
+                prev_spd_est * 1.35 * max(dt_prev, 0.033) + 0.08,
+            ),
+        )
         p_f, v_f, pos_std, vel_std, rejected = self._kalman.step(
             dt_s=dt_prev,
             z_pos_ne=raw_pos_ne,
             sigma_pos_m=float(sigma_pos_local),
             meas_valid=reg_ok,
-            max_step_m=0.19,
+            max_step_m=max_step_adapt_m,
         )
         # Honest global position covariance includes hand-off & anchor age growth
         pos_std = float(np.clip(pos_std + 0.012 * self._handoff_count + 0.004 * min(30.0, anc_age_s), 0.06, 15.0))
@@ -932,8 +969,14 @@ class RolloutController:
             step_ok = True
             if self._prev_new_pos is not None:
                 step_m = float(np.hypot(new_est.pos_ned_m[0] - self._prev_new_pos[0], new_est.pos_ned_m[1] - self._prev_new_pos[1]))
-                dt_scale = max(1.0, float(getattr(new_est, "dt_s", 0.033) or 0.033) / 0.035)
-                eff_max_step = self.max_step_m * min(3.0, dt_scale)
+                dt_eff = max(0.033, float(getattr(new_est, "dt_s", 0.033) or 0.033))
+                vel_spd = float(np.hypot(float(new_est.vel_ned_mps[0]), float(new_est.vel_ned_mps[1])))
+                # Match AnchorRegistrationVIO speed-adaptive cap so fast flight (>6 m/s) never
+                # triggers a false NEW->LEGACY fallback (fixes W2 spike in 2026-12-26_13-28-41.bin).
+                eff_max_step = max(
+                    self.max_step_m * min(3.0, dt_eff / 0.035),
+                    min(25.0 * dt_eff + 0.12, vel_spd * 1.45 * dt_eff + 0.12),
+                )
                 if step_m > eff_max_step:
                     step_ok = False
                     hard_fail = True

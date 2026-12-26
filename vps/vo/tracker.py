@@ -177,7 +177,14 @@ class _PosVelKalman2D:
         # Enforce hard per-frame jump ceiling at high rate (~30 Hz), while preserving genuine fast motion at low rate
         dp = p_upd - prev_p
         step_m = float(np.linalg.norm(dp))
-        cap_m = float(max_frame_step_m) if dt <= 0.06 else max(float(max_frame_step_m), float(np.linalg.norm(v_upd)) * dt + 0.15)
+        v_spd = float(np.linalg.norm(v_upd))
+        if v_spd <= 6.0 and dt <= 0.06:
+            cap_m = float(max_frame_step_m)
+        else:
+            cap_m = max(
+                float(max_frame_step_m),
+                min(25.0 * dt + 0.06, v_spd * 1.25 * dt + 0.06),
+            )
         if is_hover:
             cap_m = min(cap_m, 0.06)
             v_upd = v_upd * 0.25
@@ -326,7 +333,7 @@ class VisualOdometryEngine:
         self._kf_dist_m: float = 0.0
         self._frame_counter: int = 0
         self._ever_had_finite_height: bool = False
-        self._max_valid_speed_mps: float = 15.0
+        self._max_valid_speed_mps: float = 25.0
         # Adaptive vibration/CPU load-shedding state (0=full, 1=reduced features, 2=downscaled+reduced)
         self._load_level: int = 0
         self._active_scale: float = 1.0
@@ -452,11 +459,22 @@ class VisualOdometryEngine:
         max_features: Optional[int] = None,
         min_distance: Optional[int] = None,
     ) -> Optional[np.ndarray]:
+        wf = float(getattr(self.vo_cfg, "mask_tl_w_frac", 0.0))
+        hf = float(getattr(self.vo_cfg, "mask_tl_h_frac", 0.0))
+        feat_mask: Optional[np.ndarray] = None
+        if wf > 0.0 and hf > 0.0:
+            h_img, w_img = gray.shape[:2]
+            mw = int(round(w_img * wf))
+            mh = int(round(h_img * hf))
+            if mw > 0 and mh > 0:
+                feat_mask = np.full((h_img, w_img), 255, dtype=np.uint8)
+                feat_mask[:mh, :mw] = 0
         return cv2.goodFeaturesToTrack(
             gray,
             maxCorners=int(self.vo_cfg.max_features if max_features is None else max_features),
             qualityLevel=self.vo_cfg.shi_tomasi_quality,
             minDistance=int(self.vo_cfg.shi_tomasi_min_dist_px if min_distance is None else min_distance),
+            mask=feat_mask,
         )
 
     def _project_pixels_to_ground_ned(

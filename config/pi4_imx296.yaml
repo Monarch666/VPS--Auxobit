@@ -37,6 +37,8 @@ vo:
   enable_new_estimator: true
   allow_new_estimator_promote: true
   enable_loop_closure: true
+  # Kept in shadow mode (false) for fast 10+ m/s flights & crisp stops — applying LC_ERR (2-6m)
+  # during 36deg compass bend caused rubber-band pull (brakeRatio 0.73x -> 1.77x in 2026-12-26_14-04-49.bin).
   loop_closure_apply: false
   lc_max_keyframes: 500
   lc_max_orb_features: 300
@@ -44,7 +46,8 @@ vo:
   lc_min_inlier_ratio: 0.50
   lc_slew_rate_mps: 0.30
   lc_worker_hz: 2.5
-  anchor_min_overlap: 0.60
+  # Lowered 0.60 -> 0.50 to cut anchor handoff churn/drift during 10+ m/s flights
+  anchor_min_overlap: 0.50
   anchor_min_inliers: 25
   anchor_handoff_move_px: 4.0
   anchor_vel_kalman_tau_s: 0.25
@@ -53,6 +56,9 @@ vo:
   # Close-range (6cm) checkerboard calibration vs infinity focus compensation (Dec 11/12 outdoor validation)
   optical_focal_scale: 0.945
   optical_height_scale: 0.928
+  # Mask out the top-left drone landing leg (measured x<=48, y<=30 on 640x480; 77x53 px = 1.32% of frame)
+  mask_tl_w_frac: 0.12
+  mask_tl_h_frac: 0.11
 
 height:
   source: fc_ekf        # No rangefinder fitted; scale comes from FC EKF/baro altitude

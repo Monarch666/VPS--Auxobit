@@ -127,9 +127,17 @@ class Picamera2YBackend:
 
         picam = Picamera2()
         frame_dur_us = int(round(1_000_000.0 / max(1.0, self.fps)))
+        cam_controls: dict = {"FrameDurationLimits": (frame_dur_us, frame_dur_us)}
+        try:
+            from libcamera import controls as lc_controls  # type: ignore
+
+            if hasattr(lc_controls, "AeExposureModeEnum") and hasattr(lc_controls.AeExposureModeEnum, "Short"):
+                cam_controls["AeExposureMode"] = lc_controls.AeExposureModeEnum.Short
+        except Exception:
+            pass
         cfg = picam.create_video_configuration(
             main={"size": (self.proc_width, self.proc_height), "format": "YUV420"},
-            controls={"FrameDurationLimits": (frame_dur_us, frame_dur_us)},
+            controls=cam_controls,
             buffer_count=self.buffer_count,
         )
         picam.configure(cfg)

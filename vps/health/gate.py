@@ -328,7 +328,8 @@ class HealthGate:
             was_ready = self._was_ready
             self._was_ready = False
             alert_al: Optional[str] = None
-            periodic_due = (now_s - self._last_alert_s) >= self.periodic_statustext_s
+            repeat_s = 30.0 if (al_reason == "SRC_UNSAFE(0)" and not was_ready) else self.periodic_statustext_s
+            periodic_due = (now_s - self._last_alert_s) >= repeat_s
             changed = (now_s - self._last_alert_s >= self.alert_cooldown_s) and (al_reason != self._last_alert_msg)
             if was_ready or changed or periodic_due:
                 alert_al = f"VPS: ALIGNING / NOT READY: {al_reason}"[:50]

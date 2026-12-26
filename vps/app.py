@@ -80,6 +80,10 @@ class MinimalVPSApp:
                 max_orb_features=int(getattr(cfg.vo, "lc_max_orb_features", 300)),
                 min_inliers=int(getattr(cfg.vo, "lc_min_inliers", 40)),
                 min_inlier_ratio=float(getattr(cfg.vo, "lc_min_inlier_ratio", 0.50)),
+                patch_size=200,
+                use_clahe=True,
+                mask_tl_w_frac=float(getattr(cfg.vo, "mask_tl_w_frac", 0.0)),
+                mask_tl_h_frac=float(getattr(cfg.vo, "mask_tl_h_frac", 0.0)),
             )
             if getattr(cfg.vo, "enable_loop_closure", True)
             else None
@@ -158,6 +162,9 @@ class MinimalVPSApp:
         self._last_set2_warn_s: float = -1e9
         self._last_drift_warn_s: float = -1e9
         self._last_mag_warn_s: float = -1e9
+        self._hdg_err_ema_deg: float = 0.0
+        self._hdg_err_n: int = 0
+        self._last_hdg_warn_s: float = -1e9
         self._last_safe_ekf_pose: Optional[EKFLocalAlignmentResult] = None
         self._last_safe_vel_body_mps: np.ndarray = np.zeros(3, dtype=np.float64)
         self._last_safe_vel_t_s: float = -1e9
@@ -642,6 +649,29 @@ class MinimalVPSApp:
                 )
         fc_vxy, fc_vxy_ok = self.bridge.telemetry.get_local_velocity_ned(now_s, max_age_s=0.5)
         if vo_res is not None and fc_vxy_ok and fc_vxy is not None:
+            # Set 1 VO-vs-GPS heading-error monitor (detects compass bend before switching to Set 3)
+            if int(src_st["active_set"]) == 1 and bool(vo_res.valid):
+                fc_spd = math.hypot(float(fc_vxy[0]), float(fc_vxy[1]))
+                vo_spd = math.hypot(float(vo_res.vel_ned_mps[0]), float(vo_res.vel_ned_mps[1]))
+                if fc_spd >= 1.2 and vo_spd >= 0.8:
+                    ang_fc = math.atan2(float(fc_vxy[1]), float(fc_vxy[0]))
+                    ang_vo = math.atan2(float(vo_res.vel_ned_mps[1]), float(vo_res.vel_ned_mps[0]))
+                    err_deg = math.degrees(math.atan2(math.sin(ang_vo - ang_fc), math.cos(ang_vo - ang_fc)))
+                    if self._hdg_err_n == 0:
+                        self._hdg_err_ema_deg = err_deg
+                    else:
+                        self._hdg_err_ema_deg = 0.88 * self._hdg_err_ema_deg + 0.12 * err_deg
+                    self._hdg_err_n += 1
+                    if (
+                        self._hdg_err_n >= 8
+                        and abs(self._hdg_err_ema_deg) >= 10.0
+                        and (now_s - self._last_hdg_warn_s) >= 15.0
+                    ):
+                        self._last_hdg_warn_s = now_s
+                        hdg_msg = f"VPS: HDG ERR {self._hdg_err_ema_deg:+.0f}deg (CHECK COMPASS)"[:50]
+                        logger.warning("%s (samples=%d)", hdg_msg, self._hdg_err_n)
+                        if self.bridge.is_connected and not self.cfg.safety.log_only:
+                            self.bridge.send_statustext(hdg_msg, severity=mavutil.mavlink.MAV_SEVERITY_WARNING)
             self._vel_lag_hist.append(
                 (now_s, float(vo_res.vel_ned_mps[0]), float(vo_res.vel_ned_mps[1]), float(fc_vxy[0]), float(fc_vxy[1]))
             )
@@ -985,6 +1015,7 @@ class MinimalVPSApp:
                     "yaw_jumps": int(yaw_jumps),
                     "mag_pct_change": round(float(mag_st["pct_change"]), 1),
                     "mag_interf_active": bool(mag_st["interf_active"]),
+                    "hdg_err_deg": round(float(self._hdg_err_ema_deg), 1) if self._hdg_err_n > 0 else 0.0,
                     "temp_c": round(temp_hud, 1),
                     "throttled_hex": thr_hex,
                     "throttled_active": thr_act,

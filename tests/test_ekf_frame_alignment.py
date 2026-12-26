@@ -625,3 +625,54 @@ def test_mag_interference_monitor_and_ground_mag_anomaly() -> None:
     supp, yj_cnt, reason = telem.get_yaw_jump_status(7.1)
     assert yj_cnt >= 1 and supp is True and reason == "MAG_ANOMALY"
 
+
+def test_health_gate_throttles_src_unsafe_0_repeat_spam() -> None:
+    """In pure AltHold (SRC_UNSAFE(0), never ready), repeat alerts wait 30 s instead of 5 s."""
+    from types import SimpleNamespace
+
+    wd = SupervisorWatchdog()
+    gate = HealthGate(watchdog=wd, min_confidence=0.45, min_ready_tx_hz=20.0, ready_streak_required=1)
+    snap = PiHealthSnapshot(
+        timestamp_s=10.0,
+        cpu_temp_c=42.0,
+        throttled_flags=0,
+        active_flags=(),
+        historical_flags=(),
+        cpu_governor="performance",
+        load_1m=0.3,
+        healthy=True,
+        reason="ok",
+    )
+    vo = SimpleNamespace(valid=True, height_valid=True, height_m=15.0, confidence=0.9, num_inliers=80, snr=8.0, vel_std_mps=0.1, status="ANCHOR_HOVER")
+    wd.record_frame(10.0); wd.record_fc_telemetry(10.0)
+    d1 = gate.evaluate(
+        vo_res=vo, now_s=10.0, pi_snapshot=snap, fc_send_enabled=True,
+        has_attitude=True, has_gyro=True, has_height=True, telem_too_old=False,
+        att_age_s=0.02, gyro_age_s=0.02, height_age_s=0.05,
+        max_imu_age_s=0.5, max_height_age_s=0.5, height_m=15.0,
+        min_height_m=2.0, max_height_m=80.0, tx_hz=29.0, tx_count=100,
+        ekf_align_ok=False, ekf_align_reason="SRC_UNSAFE(0)", fc_pos_valid=True, source_set_safe=False,
+    )
+    assert d1.statustext_alert is not None and "SRC_UNSAFE(0)" in d1.statustext_alert
+    wd.record_frame(20.0); wd.record_fc_telemetry(20.0)
+    d2 = gate.evaluate(
+        vo_res=vo, now_s=20.0, pi_snapshot=snap, fc_send_enabled=True,
+        has_attitude=True, has_gyro=True, has_height=True, telem_too_old=False,
+        att_age_s=0.02, gyro_age_s=0.02, height_age_s=0.05,
+        max_imu_age_s=0.5, max_height_age_s=0.5, height_m=15.0,
+        min_height_m=2.0, max_height_m=80.0, tx_hz=29.0, tx_count=120,
+        ekf_align_ok=False, ekf_align_reason="SRC_UNSAFE(0)", fc_pos_valid=True, source_set_safe=False,
+    )
+    assert d2.statustext_alert is None
+    wd.record_frame(41.0); wd.record_fc_telemetry(41.0)
+    d3 = gate.evaluate(
+        vo_res=vo, now_s=41.0, pi_snapshot=snap, fc_send_enabled=True,
+        has_attitude=True, has_gyro=True, has_height=True, telem_too_old=False,
+        att_age_s=0.02, gyro_age_s=0.02, height_age_s=0.05,
+        max_imu_age_s=0.5, max_height_age_s=0.5, height_m=15.0,
+        min_height_m=2.0, max_height_m=80.0, tx_hz=29.0, tx_count=150,
+        ekf_align_ok=False, ekf_align_reason="SRC_UNSAFE(0)", fc_pos_valid=True, source_set_safe=False,
+    )
+    assert d3.statustext_alert is not None and "SRC_UNSAFE(0)" in d3.statustext_alert
+
+

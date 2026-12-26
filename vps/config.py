@@ -137,13 +137,16 @@ class VOConfig:
     anchor_min_inliers: int = 25
     anchor_handoff_move_px: float = 4.0
     anchor_vel_kalman_tau_s: float = 0.25
-    anchor_max_speed_mps: float = 15.0
+    anchor_max_speed_mps: float = 25.0
     anchor_max_accel_mps2: float = 12.0
     anchor_grid_cols: int = 4
     anchor_grid_rows: int = 3
     # Optical focal & metric height multipliers applied strictly inside VO ray projection (keeps intrinsics & VISP.PZ pure)
     optical_focal_scale: float = 1.0
     optical_height_scale: float = 1.0
+    # Optional static top-left corner exclusion mask (fractions of frame width/height) to ignore landing gear
+    mask_tl_w_frac: float = 0.0
+    mask_tl_h_frac: float = 0.0
     # Loop closure (W6) & pose-graph slew correction (shadow mode default)
     enable_loop_closure: bool = True
     loop_closure_apply: bool = False
@@ -168,6 +171,8 @@ class VOConfig:
             raise ValueError("frame_skip must be >= 1")
         if self.anchor_grid_cols < 1 or self.anchor_grid_rows < 1:
             raise ValueError("anchor_grid_cols and anchor_grid_rows must be >= 1")
+        if not (0.0 <= self.mask_tl_w_frac <= 0.5) or not (0.0 <= self.mask_tl_h_frac <= 0.5):
+            raise ValueError("mask_tl_w_frac and mask_tl_h_frac must be in [0.0, 0.5]")
         if self.optical_focal_scale <= 0.0 or self.optical_height_scale <= 0.0:
             raise ValueError("optical_focal_scale and optical_height_scale must be > 0")
 

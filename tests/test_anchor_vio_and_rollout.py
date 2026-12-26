@@ -298,11 +298,11 @@ def test_record_jpegs_and_offline_replay_and_dec9_acceptance(tmp_path) -> None:
     assert im0 is not None and im0.shape == (120, 160)
     assert rec.gyro_csv_path is not None and rec.gyro_csv_path.is_file()
 
-    # Offline full-pipeline replay on saved JPEGs
+    # Offline full-pipeline replay on saved JPEGs (1.5 px/frame @ 25 m ~= 0.215 m/frame = 6.5 m/s true motion)
     replay_out = replay_recorded_dataset(rec.csv_path, use_new_estimator=True)
     assert replay_out["used_jpegs"] is True
     assert replay_out["frames"] == len(jpegs)
-    assert replay_out["max_step_m"] <= 0.20
+    assert replay_out["max_step_m"] <= 0.35
 
     # Dec 9 real .bin scale audit + anchor replay acceptance
     if DEC9_BIN.is_file():
@@ -862,10 +862,94 @@ def test_yaw_reanchor_persists_across_blank_frame_and_hold_vel_decays() -> None:
     assert np.allclose(app._hold_vel_body(25.0), 0.0)
 
 
+def test_top_left_corner_leg_mask_excludes_features() -> None:
+    """High-contrast top-left landing-leg region must produce zero features in both detectors."""
+    from vps.vo.tracker import VisualOdometryEngine
+
+    cfg = VPSConfig.from_yaml("config/pi4_imx296.yaml")
+    assert cfg.vo.mask_tl_w_frac == pytest.approx(0.12)
+    assert cfg.vo.mask_tl_h_frac == pytest.approx(0.11)
+
+    w, h = 640, 480
+    frame = _textured_world(w, h, seed=123)
+    h_f, w_f = frame.shape[:2]
+    mw = int(round(w_f * cfg.vo.mask_tl_w_frac))
+    mh = int(round(h_f * cfg.vo.mask_tl_h_frac))
+    # Paint ultra-sharp black/white checkerboard inside top-left masked corner (mimicking dark leg edge)
+    for y in range(0, mh - 2, 6):
+        for x in range(0, mw - 2, 6):
+            frame[y : y + 6, x : x + 6] = 0 if ((x // 6 + y // 6) % 2 == 0) else 255
+
+    anchor_vo = AnchorRegistrationVIO(cfg.camera, cfg.vo, cfg.height)
+    pts_a = anchor_vo._detect_features(frame)
+    assert pts_a is not None and len(pts_a) >= 60
+    xy_a = pts_a.reshape(-1, 2)
+    assert not np.any((xy_a[:, 0] < mw) & (xy_a[:, 1] < mh))
+
+    legacy_vo = VisualOdometryEngine(cfg.camera, cfg.vo, cfg.height)
+    pts_l = legacy_vo._detect_features(frame)
+    assert pts_l is not None and len(pts_l) >= 60
+    xy_l = pts_l.reshape(-1, 2)
+    assert not np.any((xy_l[:, 0] < mw) & (xy_l[:, 1] < mh))
 
 
+def test_speed_adaptive_kalman_step_allows_70kmh_and_protects_hover() -> None:
+    """Fast 14-19.4 m/s (50-70 km/h) runs must not choke at 0.19m/frame (5.7 m/s); hover spikes remain blocked."""
+    from vps.vo.anchor_vio import _PositionOnlyKalman2D
+
+    kf = _PositionOnlyKalman2D(tau_s=0.25, max_speed_mps=25.0, max_accel_mps2=12.0)
+    dt = 1.0 / 30.0
+    kf.reset(np.zeros(2))
+
+    # 1. Hover spike guard: single 1.0 m jump in calm hover must be rejected / move <= 0.19 m
+    kf.step(dt, np.zeros(2), 0.05, meas_valid=True, max_step_m=0.19)
+    p_spk, _, _, _, rej = kf.step(dt, np.array([1.0, 0.0]), 0.05, meas_valid=True, max_step_m=0.19)
+    assert rej is True and float(np.linalg.norm(p_spk)) <= 0.19
+
+    # 2. Realistic acceleration ramp 0 -> 19.44 m/s (70 km/h) over 3.5 s using the same adaptive formula
+    kf.reset(np.zeros(2))
+    pos = 0.0
+    vel = 0.0
+    target_v = 19.44
+    for k in range(180):  # 6 s
+        vel = min(target_v, vel + 6.0 * dt)
+        pos += vel * dt
+        prev_spd = float(np.linalg.norm(kf.v))
+        cap_m = max(0.19, min(kf.max_speed_mps * max(dt, 0.033) + 0.08, prev_spd * 1.35 * max(dt, 0.033) + 0.08))
+        p_f, v_f, _, _, _ = kf.step(dt, np.array([pos, 0.0]), 0.06, meas_valid=True, max_step_m=cap_m)
+    assert abs(float(v_f[0]) - target_v) < 0.8
+    assert abs(float(p_f[0]) - pos) < 0.8
 
 
+def test_rollout_controller_allows_fast_flight_and_blocks_hover_teleport() -> None:
+    """Healthy 0.211 m (6.3 m/s) and 0.65 m (19.4 m/s) steps must NOT fall back; hover teleport MUST fall back."""
+    from vps.vo.tracker import VOEstimate
+
+    rc = RolloutController(allow_promote=True, continuity_streak_required=3, min_reg_inliers=15, max_step_m=0.20)
+    leg = VOEstimate(1.0, 0.033, True, True, 20.0, np.zeros(3), np.zeros(3), np.zeros(3), 100, 80, 0.8, 0.2, 0.85, False, "HOVER")
+    pos = np.array([0.0, 0.0, -20.0])
+    for i in range(4):
+        est = VOEstimate(1.0 + i * 0.033, 0.033, True, True, 20.0, np.zeros(3), np.zeros(3), pos.copy(), 100, 80, 0.8, 0.2, 0.85, False, "ANCHOR_HOVER", reg_inliers=80)
+        rc.select(leg, est, lock_active=False)
+    assert rc.active_name == "new"
+
+    # Healthy 6.3 m/s step (0.211 m/frame) — previously triggered false fallback in W2 of 13-28-41.bin
+    pos = pos + np.array([0.211, 0.0, 0.0])
+    est_6 = VOEstimate(1.2, 0.033, True, True, 20.0, np.array([6.3, 0.0, 0.0]), np.array([6.3, 0.0, 0.0]), pos.copy(), 100, 80, 0.8, 6.0, 0.85, False, "ANCHOR_REG", reg_inliers=80)
+    assert rc.select(leg, est_6, lock_active=True).selected_name == "new"
+
+    # Healthy 70 km/h step (19.4 m/s = 0.648 m/frame)
+    pos = pos + np.array([0.648, 0.0, 0.0])
+    est_19 = VOEstimate(1.233, 0.033, True, True, 20.0, np.array([19.4, 0.0, 0.0]), np.array([19.4, 0.0, 0.0]), pos.copy(), 100, 80, 0.8, 12.0, 0.85, False, "ANCHOR_REG", reg_inliers=80)
+    assert rc.select(leg, est_19, lock_active=True).selected_name == "new"
+    assert rc.fallback_count == 0
+
+    # Sudden 1.5 m teleport during slow hover (0.2 m/s) MUST trigger immediate hard fallback
+    pos_bad = pos + np.array([1.5, 0.0, 0.0])
+    est_bad = VOEstimate(1.266, 0.033, True, True, 20.0, np.array([0.2, 0.0, 0.0]), np.array([0.2, 0.0, 0.0]), pos_bad, 100, 80, 0.8, 0.2, 0.85, False, "ANCHOR_HOVER", reg_inliers=80)
+    dec_bad = rc.select(leg, est_bad, lock_active=True)
+    assert dec_bad.selected_name == "legacy"
+    assert rc.fallback_count == 1
 
 
 

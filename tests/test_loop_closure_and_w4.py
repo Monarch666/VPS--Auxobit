@@ -391,3 +391,42 @@ def test_loop_closure_uncompensated_compass_drift_rotation_fix() -> None:
     assert err_after < 0.8
 
 
+def test_loop_closure_hazy_low_std_clahe_and_corner_mask() -> None:
+    """Hazy frames (raw std ~8.5 with strong gradient) must match via CLAHE while ignoring top-left leg."""
+    world = _rich_world()
+    f_eff = 240.0
+    # Simulate milky central haze: compress contrast into [110, 155] (raw std ~ 8-9)
+    hazy_world = np.clip(132.0 + (world.astype(np.float32) - 128.0) * 0.18, 0, 255).astype(np.uint8)
+    lc = LoopClosureEngine(
+        max_keyframes=20,
+        max_orb_features=300,
+        kf_min_dist_m=3.0,
+        kf_min_dt_s=2.0,
+        min_time_gap_s=10.0,
+        min_path_gap_m=10.0,
+        min_inliers=25,
+        min_inlier_ratio=0.45,
+        patch_size=200,
+        use_clahe=True,
+        mask_tl_w_frac=0.12,
+        mask_tl_h_frac=0.11,
+    )
+    blank = np.full((240, 320), 125, dtype=np.uint8)
+    assert lc.process_frame(blank, 0.5, np.zeros(2), 0.0, 15.0, f_eff, 0.5, np.zeros(2)).lc_rej == LC_REJ_LOW_TEXTURE
+
+    for ts, n_m in [(1.0, 0.0), (4.0, 6.0), (7.0, 12.0)]:
+        img = _sample_downward_view(hazy_world, n_m, 0.0, 0.0, 15.0, f_eff)
+        lc.process_frame(img, ts, np.array([n_m, 0.0]), 0.0, 15.0, f_eff, 0.5, np.zeros(2), drift_sigma_m=4.0)
+
+    ret = _sample_downward_view(hazy_world, 0.4, -0.3, 0.0, 15.0, f_eff)
+    # Paint dark landing-leg patch in top-left corner of revisit frame
+    ret[:28, :40] = 0
+    acc = None
+    for k in range(3):
+        r = lc.process_frame(ret, 20.0 + 0.5 * k, np.array([1.2, -0.8]), 0.0, 15.0, f_eff, 1.5, np.zeros(2), drift_sigma_m=4.0)
+        if r.accepted:
+            acc = r
+    assert acc is not None and acc.lc_inl >= 25
+
+
+

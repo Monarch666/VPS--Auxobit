@@ -38,10 +38,14 @@ def _extract_north_aligned_orb(
     yaw_rad: float,
     height_m: float,
     f_eff_px: float,
-    patch_size: int = 160,
+    patch_size: int = 200,
     ref_gsd_m_px: float = 0.12,
     max_orb: int = 300,
     orb: Optional[cv2.ORB] = None,
+    use_clahe: bool = True,
+    clahe: Optional[cv2.CLAHE] = None,
+    mask_tl_w_frac: float = 0.0,
+    mask_tl_h_frac: float = 0.0,
 ) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray]]:
     """Warp downward frame into a North-aligned, common-GSD grayscale patch and extract ORB.
 
@@ -67,9 +71,11 @@ def _extract_north_aligned_orb(
 
     patch = cv2.warpAffine(y_plane, M, (patch_size, patch_size), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
-    # Reject uniform / low-texture frames cleanly
+    # Reject uniform / low-texture frames cleanly on RAW patch (before CLAHE).
+    # Hazy outdoor frames can have raw_std ~ 9.5 while retaining strong gradients (~23),
+    # so keep std floor at 5.0 and let mean_grad < 4.5 block smooth/blurry frames.
     patch_std = float(np.std(patch))
-    if patch_std < 10.0:
+    if patch_std < 5.0:
         return False, None, None
     gx = cv2.Sobel(patch, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(patch, cv2.CV_32F, 0, 1, ksize=3)
@@ -77,8 +83,28 @@ def _extract_north_aligned_orb(
     if mean_grad < 4.5:
         return False, None, None
 
+    orb_mask: Optional[np.ndarray] = None
+    if mask_tl_w_frac > 0.0 and mask_tl_h_frac > 0.0:
+        mw = int(round(w_img * float(mask_tl_w_frac)))
+        mh = int(round(h_img * float(mask_tl_h_frac)))
+        if mw > 0 and mh > 0:
+            src_mask = np.full((h_img, w_img), 255, dtype=np.uint8)
+            src_mask[:mh, :mw] = 0
+            orb_mask = cv2.warpAffine(
+                src_mask,
+                M,
+                (patch_size, patch_size),
+                flags=cv2.INTER_NEAREST,
+                borderValue=255,
+            )
+
+    orb_patch = patch
+    if use_clahe:
+        eq = clahe if clahe is not None else cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        orb_patch = eq.apply(patch)
+
     det = orb if orb is not None else cv2.ORB_create(nfeatures=int(max_orb))
-    kps, des = det.detectAndCompute(patch, None)
+    kps, des = det.detectAndCompute(orb_patch, orb_mask)
     if des is None or kps is None or len(kps) < 12:
         return False, None, None
 
@@ -209,6 +235,10 @@ class LoopClosureEngine:
         consistency_radius_m: float = 1.0,
         plausibility_sigma_k: float = 3.0,
         ref_gsd_m_px: float = 0.12,
+        patch_size: int = 200,
+        use_clahe: bool = True,
+        mask_tl_w_frac: float = 0.0,
+        mask_tl_h_frac: float = 0.0,
     ) -> None:
         self.max_keyframes = int(max(20, max_keyframes))
         self.max_orb_features = int(max(50, min(500, max_orb_features)))
@@ -222,8 +252,13 @@ class LoopClosureEngine:
         self.consistency_radius_m = float(max(0.2, consistency_radius_m))
         self.plausibility_sigma_k = float(max(1.5, plausibility_sigma_k))
         self.ref_gsd_m_px = float(max(0.03, ref_gsd_m_px))
+        self.patch_size = int(max(96, min(320, patch_size)))
+        self.use_clahe = bool(use_clahe)
+        self.mask_tl_w_frac = float(max(0.0, min(0.5, mask_tl_w_frac)))
+        self.mask_tl_h_frac = float(max(0.0, min(0.5, mask_tl_h_frac)))
 
         self._orb = cv2.ORB_create(nfeatures=self.max_orb_features)
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) if self.use_clahe else None
         self._bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=False)
         self.keyframes: List[LoopKeyframe] = []
         self._next_kf_id: int = 1
@@ -275,9 +310,14 @@ class LoopClosureEngine:
             yaw_rad=yaw_rad,
             height_m=height_m,
             f_eff_px=f_eff_px,
+            patch_size=self.patch_size,
             ref_gsd_m_px=self.ref_gsd_m_px,
             max_orb=self.max_orb_features,
             orb=self._orb,
+            use_clahe=self.use_clahe,
+            clahe=self._clahe,
+            mask_tl_w_frac=self.mask_tl_w_frac,
+            mask_tl_h_frac=self.mask_tl_h_frac,
         )
         if not tex_ok or pts_ne_m is None or des is None:
             return LoopClosureResult(
